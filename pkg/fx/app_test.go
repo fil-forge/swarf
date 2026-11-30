@@ -313,6 +313,38 @@ func TestFirehoseRouteDoesNotReportACanceledRequest(t *testing.T) {
 	require.NoError(t, logged().Error)
 }
 
+// The store streams on a goroutine outside the request's panic recovery, so
+// a panic there must end the request with an error, not the process.
+func TestFirehoseRouteReportsAStorePanic(t *testing.T) {
+	id, err := identity.New("", "")
+	require.NoError(t, err)
+	e := newEchoServer(id, server.NewHTTP(id), &panickingFirehoseStore{})
+	logged := observeRequests(e)
+
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/revocations/after/0", nil))
+
+	require.ErrorContains(t, logged().Error, "revocation stream panicked: store exploded")
+}
+
+// A stream started at "now" opens with the cursor "now" stands for, so a
+// client that sees it open always has a position to resume from.
+func TestQuietFirehoseStartedNowOpensWithItsCursor(t *testing.T) {
+	source := &quietFirehoseStore{records: make(chan store.StreamRecord)}
+	source.head = store.Cursor{Seq: 9}
+	serverURL := serveFirehose(t, source, time.Hour)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/revocations/after/now", nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+
+	lines := bufio.NewScanner(response.Body)
+	require.True(t, lines.Scan(), "the stream opened without its cursor")
+	require.Equal(t, "id: 9", lines.Text())
+}
+
 // A stream after a cursor with no record due must still open: a client, or a
 // proxy in front of the service, that sees no response headers takes the
 // request for a hung one and closes it.
@@ -833,5 +865,16 @@ func (s *firehoseTestStore) Stream(_ context.Context, after store.Cursor) iter.S
 			return
 		}
 		yield(store.StreamRecord{RevocationRecord: s.record, Cursor: s.cursor}, nil)
+	}
+}
+
+// panickingFirehoseStore panics as soon as its stream is read.
+type panickingFirehoseStore struct {
+	firehoseTestStore
+}
+
+func (s *panickingFirehoseStore) Stream(context.Context, store.Cursor) iter.Seq2[store.StreamRecord, error] {
+	return func(func(store.StreamRecord, error) bool) {
+		panic("store exploded")
 	}
 }

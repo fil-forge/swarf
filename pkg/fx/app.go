@@ -559,22 +559,33 @@ func streamFirehose(c echo.Context, revocations store.RevocationStore, after sto
 	response.Header().Set(echo.HeaderCacheControl, "no-cache")
 	response.Header().Set(echo.HeaderConnection, "keep-alive")
 	response.WriteHeader(http.StatusOK)
-	response.Flush()
 
 	if announce {
 		// An event with only an id sets the client's last event ID without
 		// dispatching anything, so a client that reconnects before the first
-		// record resumes from here rather than from a later head.
+		// record resumes from here rather than from a later head. It goes out
+		// with the headers: a client that saw the stream open without it would
+		// reconnect to "now" and skip the records stored in between.
 		if _, err := fmt.Fprintf(response, "id: %s\n\n", after); err != nil {
 			return fmt.Errorf("writing stream head: %w", err)
 		}
-		response.Flush()
 	}
+	response.Flush()
 
 	ctx, cancel := context.WithCancel(c.Request().Context())
 	records := make(chan streamedRecord)
 	go func() {
 		defer close(records)
+		// This goroutine is outside the request's panic recovery, so a panic
+		// in the store ends the stream with an error rather than the process.
+		defer func() {
+			if r := recover(); r != nil {
+				select {
+				case records <- streamedRecord{err: fmt.Errorf("revocation stream panicked: %v", r)}:
+				case <-ctx.Done():
+				}
+			}
+		}()
 		for record, err := range revocations.Stream(ctx, after) {
 			select {
 			case records <- streamedRecord{record: record, err: err}:
