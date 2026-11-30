@@ -98,7 +98,7 @@ func TestFirehoseRouteStreamsRecords(t *testing.T) {
 	require.NoError(t, err)
 	command, err := command.Parse("/test/revoke")
 	require.NoError(t, err)
-	revocation, err := invocation.Invoke(id, did.Undef, command, nil)
+	revocation, err := invocation.Invoke(id, id.DID(), command, nil)
 	require.NoError(t, err)
 	witness, err := delegation.Delegate(id, did.Undef, id.DID(), command)
 	require.NoError(t, err)
@@ -124,6 +124,7 @@ func TestFirehoseRouteStreamsRecords(t *testing.T) {
 	require.Equal(t, witness.Link(), event.Revoke)
 	require.Equal(t, []cid.Cid{witness.Link()}, event.Path)
 	require.Equal(t, revocation.Link(), event.Cause)
+	require.Equal(t, id.DID(), event.Authority)
 	require.True(t, event.RecordedAt.Time().Equal(recordedAt))
 	require.NotContains(t, response.Body.String(), `"revocation"`)
 }
@@ -539,6 +540,31 @@ func TestRevokeRoute(t *testing.T) {
 
 	// A witness path proves authority over a delegation the revoker did not issue.
 	require.NoError(t, publish(alice, target.Link(), []cid.Cid{root.Link(), target.Link()}, root, target))
+
+	// A revocation issued under authority someone else delegated is refused,
+	// though the proof is valid: zelda revokes as alice, who gave zelda
+	// /ucan/revoke.
+	zelda, err := ed25519.GenerateIssuer()
+	require.NoError(t, err)
+	other, err := delegation.Delegate(bob, carol.DID(), alice.DID(), command)
+	require.NoError(t, err)
+	mayRevoke, err := delegation.Delegate(alice, zelda.DID(), alice.DID(), ucancmd.Revoke.Command)
+	require.NoError(t, err)
+	delegated, err := ucancmd.Revoke.Invoke(
+		zelda,
+		alice.DID(),
+		&ucancmd.RevokeArguments{Revoke: other.Link(), Path: []cid.Cid{root.Link(), other.Link()}},
+		invocation.WithAudience(service.DID()),
+		invocation.WithNoExpiration(),
+		invocation.WithProofs(mayRevoke.Link()),
+	)
+	require.NoError(t, err)
+	response, err := executor.Execute(execution.NewRequest(t.Context(), delegated, execution.WithDelegations(root, other, mayRevoke)))
+	require.NoError(t, err)
+	_, err = ucancmd.Revoke.Unpack(response.Receipt())
+	require.ErrorContains(t, err, "delegated revocation is not supported")
+	_, err = revocations.Get(t.Context(), other.Link())
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestRevokeRouteBatch(t *testing.T) {

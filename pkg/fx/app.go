@@ -287,6 +287,14 @@ func setTransientFailure(executor ucan.Issuer, inv ucan.Invocation, res *binding
 // revocationPath checks that the invocation may revoke the delegation it names
 // and returns the delegation path to store with it.
 func revocationPath(req *binding.Request[*ucancmd.RevokeArguments], didResolver did.Resolver) ([]ucan.Delegation, error) {
+	// The stream names a revocation's subject as its authority, and the
+	// checks below test the issuer, so the two must be the same principal.
+	// The UCAN server already proved that the issuer may act for the subject;
+	// accepting a revocation on that proof is delegated revocation, which
+	// needs its own rules about what a /ucan/revoke delegation may cover.
+	if req.Invocation().Subject() != req.Invocation().Issuer() {
+		return nil, errors.New("delegated revocation is not supported: the revocation's subject must be its issuer")
+	}
 	args := req.Task().Arguments()
 	witnesses := make(map[cid.Cid]ucan.Delegation)
 	for _, delegation := range req.Metadata().Delegations() {
@@ -324,8 +332,8 @@ func revocationPath(req *binding.Request[*ucancmd.RevokeArguments], didResolver 
 		if err := validateRevocationPath(req.Context(), path, didResolver); err != nil {
 			return nil, fmt.Errorf("validating revocation path: %w", err)
 		}
-		// TODO: support delegated revocations, where the revocation issuer is not
-		// the same as the invocation issuer.
+		// TODO: support delegated revocations, which act under their subject's
+		// authority rather than their issuer's (see the check above).
 		// See https://github.com/ucan-wg/revocation#delegating-revocation
 		issuerFound := false
 		for _, delegation := range path {
@@ -678,6 +686,7 @@ func writeFirehoseRecord(response *echo.Response, record store.StreamRecord) err
 		Revoke:     record.Revoke,
 		Path:       path,
 		Cause:      record.Cause.Link(),
+		Authority:  record.Cause.Subject(),
 		RecordedAt: jsg.DagJsonTime(record.RecordedAt),
 	})
 	if err != nil {

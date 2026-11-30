@@ -291,6 +291,26 @@ func (t *FirehoseRevocation) MarshalDagJSON(w io.Writer) error {
 	}
 	written := false
 
+	// t.Authority (did.DID) (struct)
+	if len("authority") > 8192 {
+		return fmt.Errorf("string in field \"authority\" was too long")
+	}
+	if err := jw.WriteString(string("authority")); err != nil {
+		return fmt.Errorf("writing string for field \"authority\": %w", err)
+	}
+	if err := jw.WriteObjectColon(); err != nil {
+		return err
+	}
+	if err := t.Authority.MarshalDagJSON(jw); err != nil {
+		return fmt.Errorf("marshaling field t.Authority: %w", err)
+	}
+	written = true
+	if written {
+		if err := jw.WriteComma(); err != nil {
+			return err
+		}
+	}
+
 	// t.Cause (cid.Cid) (struct)
 	if len("cause") > 8192 {
 		return fmt.Errorf("string in field \"cause\" was too long")
@@ -427,7 +447,14 @@ func (t *FirehoseRevocation) UnmarshalDagJSON(r io.Reader) (err error) {
 			}
 			switch name {
 
-			// t.Cause (cid.Cid) (struct)
+			// t.Authority (did.DID) (struct)
+			case "authority":
+
+				if err := t.Authority.UnmarshalDagJSON(jr); err != nil {
+					return fmt.Errorf("unmarshaling t.Authority: %w", err)
+				}
+
+				// t.Cause (cid.Cid) (struct)
 			case "cause":
 				{
 
