@@ -313,7 +313,7 @@ func (t *FirehoseRevocation) MarshalDagJSON(w io.Writer) error {
 		}
 	}
 
-	// t.Issuer (string) (string)
+	// t.Issuer (did.DID) (struct)
 	if len("issuer") > 8192 {
 		return fmt.Errorf("string in field \"issuer\" was too long")
 	}
@@ -323,11 +323,8 @@ func (t *FirehoseRevocation) MarshalDagJSON(w io.Writer) error {
 	if err := jw.WriteObjectColon(); err != nil {
 		return err
 	}
-	if len(t.Issuer) > 8192 {
-		return fmt.Errorf("string in field t.Issuer was too long")
-	}
-	if err := jw.WriteString(string(t.Issuer)); err != nil {
-		return fmt.Errorf("writing string for field t.Issuer: %w", err)
+	if err := t.Issuer.MarshalDagJSON(jw); err != nil {
+		return fmt.Errorf("marshaling field t.Issuer: %w", err)
 	}
 	written = true
 	if written {
@@ -462,17 +459,11 @@ func (t *FirehoseRevocation) UnmarshalDagJSON(r io.Reader) (err error) {
 
 				}
 
-				// t.Issuer (string) (string)
+				// t.Issuer (did.DID) (struct)
 			case "issuer":
-				{
-					sval, err := jr.ReadString(8192)
-					if err != nil {
-						if errors.Is(err, jsg.ErrLimitExceeded) {
-							return fmt.Errorf("reading string for field t.Issuer: string too long")
-						}
-						return fmt.Errorf("reading string for field t.Issuer: %w", err)
-					}
-					t.Issuer = string(sval)
+
+				if err := t.Issuer.UnmarshalDagJSON(jr); err != nil {
+					return fmt.Errorf("unmarshaling t.Issuer: %w", err)
 				}
 
 				// t.Path ([]cid.Cid) (slice)

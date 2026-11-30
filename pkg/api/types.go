@@ -3,6 +3,7 @@ package api
 
 import (
 	jsg "github.com/alanshaw/dag-json-gen"
+	"github.com/fil-forge/ucantone/did"
 	"github.com/ipfs/go-cid"
 )
 
@@ -26,8 +27,9 @@ type FirehoseRevocation struct {
 	Cause cid.Cid `dagjsongen:"cause"`
 	// Issuer is the DID that issued the revocation invocation. A verifier
 	// applies the revocation only to a proof chain in which this DID issued a
-	// delegation, so it needs the issuer without fetching the invocation.
-	Issuer string `dagjsongen:"issuer"`
+	// delegation, so it needs the issuer without fetching the invocation. A
+	// record without one, or with null, decodes to [did.Undef].
+	Issuer did.DID `dagjsongen:"issuer"`
 	// RecordedAt is the time the record was recorded.
 	RecordedAt jsg.DagJsonTime `dagjsongen:"recorded_at"`
 }

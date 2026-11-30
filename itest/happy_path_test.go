@@ -129,7 +129,7 @@ func TestRevocationHappyPath(t *testing.T) {
 			}
 			// bob published both revocations, so the stream names bob as their
 			// issuer.
-			if event.Revocation.Issuer != bob.DID().String() {
+			if event.Revocation.Issuer != bob.DID() {
 				records <- fmt.Errorf("stream named %s as the issuer of a revocation bob published", event.Revocation.Issuer)
 				return
 			}
