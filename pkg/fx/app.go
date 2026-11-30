@@ -678,6 +678,7 @@ func writeFirehoseRecord(response *echo.Response, record store.StreamRecord) err
 		Revoke:     record.Revoke,
 		Path:       path,
 		Cause:      record.Cause.Link(),
+		Issuer:     record.Cause.Issuer().String(),
 		RecordedAt: jsg.DagJsonTime(record.RecordedAt),
 	})
 	if err != nil {

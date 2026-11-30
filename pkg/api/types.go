@@ -18,8 +18,16 @@ type Revocation struct {
 // FirehoseRevocation is the compact representation emitted by the revocation
 // firehose.
 type FirehoseRevocation struct {
-	Revoke     cid.Cid         `dagjsongen:"revoke"`
-	Path       []cid.Cid       `dagjsongen:"path"`
-	Cause      cid.Cid         `dagjsongen:"cause"`
+	// Revoke is the CID of the revoked delegation.
+	Revoke cid.Cid `dagjsongen:"revoke"`
+	// Path is the CIDs of the witness delegations, root first.
+	Path []cid.Cid `dagjsongen:"path"`
+	// Cause is the CID of the revocation invocation.
+	Cause cid.Cid `dagjsongen:"cause"`
+	// Issuer is the DID that issued the revocation invocation. A verifier
+	// applies the revocation only to a proof chain in which this DID issued a
+	// delegation, so it needs the issuer without fetching the invocation.
+	Issuer string `dagjsongen:"issuer"`
+	// RecordedAt is the time the record was recorded.
 	RecordedAt jsg.DagJsonTime `dagjsongen:"recorded_at"`
 }

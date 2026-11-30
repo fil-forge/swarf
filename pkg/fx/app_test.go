@@ -124,6 +124,7 @@ func TestFirehoseRouteStreamsRecords(t *testing.T) {
 	require.Equal(t, witness.Link(), event.Revoke)
 	require.Equal(t, []cid.Cid{witness.Link()}, event.Path)
 	require.Equal(t, revocation.Link(), event.Cause)
+	require.Equal(t, id.DID().String(), event.Issuer)
 	require.True(t, event.RecordedAt.Time().Equal(recordedAt))
 	require.NotContains(t, response.Body.String(), `"revocation"`)
 }
