@@ -399,7 +399,7 @@ func newEchoServer(id identity.Identity, ucanServer *server.HTTPServer, revocati
 	e.GET("/.well-known/did.json", didDocumentHandler(id))
 	e.GET("/revocation/:cid", revocationHandler(revocations))
 	e.GET("/revocations/head", firehoseHeadHandler(revocations))
-	e.GET("/revocations/after/:cursor", firehoseAfterHandler(revocations))
+	e.GET("/revocations/after/:cursor", firehoseAfterHandler(revocations, firehoseKeepAliveInterval))
 	e.POST("/", echo.WrapHandler(ucanServer))
 	return e
 }
@@ -483,7 +483,10 @@ func firehoseHeadHandler(revocations store.RevocationStore) echo.HandlerFunc {
 // Last-Event-ID ahead of the head is refused too: it shows the store changed
 // since the stream began, so :cursor, from the same stream, is no position in
 // this store either.
-func firehoseAfterHandler(revocations store.RevocationStore) echo.HandlerFunc {
+//
+// While no record arrives, the stream sends an SSE comment every keepAlive,
+// which an SSE client ignores.
+func firehoseAfterHandler(revocations store.RevocationStore, keepAlive time.Duration) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		var after store.Cursor
 		now := c.Param("cursor") == "now"
@@ -509,9 +512,15 @@ func firehoseAfterHandler(revocations store.RevocationStore) echo.HandlerFunc {
 		if now {
 			after = head
 		}
-		return streamFirehose(c, revocations, after, now)
+		return streamFirehose(c, revocations, after, now, keepAlive)
 	}
 }
+
+// firehoseKeepAliveInterval is how often a quiet stream sends a comment.
+// Something on the path between prod Swarf and its clients closes a
+// connection that has carried no bytes for about 340 seconds, and revocations
+// can be hours apart, so a quiet stream must not stay silent that long.
+const firehoseKeepAliveInterval = 30 * time.Second
 
 // errCursorAhead refuses a cursor ahead of the stream's head.
 var errCursorAhead = echo.NewHTTPError(http.StatusConflict,
@@ -538,8 +547,13 @@ func lastEventID(request *http.Request) (store.Cursor, bool) {
 
 // streamFirehose writes the records after the after cursor as server-sent
 // events, each with its cursor as its id. With announce, it first sends the
-// after cursor alone.
-func streamFirehose(c echo.Context, revocations store.RevocationStore, after store.Cursor, announce bool) error {
+// after cursor alone. It sends the headers at once, so a client sees the
+// stream open even when no record is due, and while no record arrives it sends
+// a comment every keepAlive, so the connection never sits idle.
+//
+// The store's stream blocks until a record arrives, so it runs in a goroutine
+// of its own, and only this one writes the response.
+func streamFirehose(c echo.Context, revocations store.RevocationStore, after store.Cursor, announce bool, keepAlive time.Duration) error {
 	response := c.Response()
 	response.Header().Set(echo.HeaderContentType, "text/event-stream")
 	response.Header().Set(echo.HeaderCacheControl, "no-cache")
@@ -549,30 +563,88 @@ func streamFirehose(c echo.Context, revocations store.RevocationStore, after sto
 	if announce {
 		// An event with only an id sets the client's last event ID without
 		// dispatching anything, so a client that reconnects before the first
-		// record resumes from here rather than from a later head.
+		// record resumes from here rather than from a later head. It goes out
+		// with the headers: a client that saw the stream open without it would
+		// reconnect to "now" and skip the records stored in between.
 		if _, err := fmt.Fprintf(response, "id: %s\n\n", after); err != nil {
 			return fmt.Errorf("writing stream head: %w", err)
 		}
-		response.Flush()
 	}
+	response.Flush()
 
-	for record, err := range revocations.Stream(c.Request().Context(), after) {
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
+	ctx, cancel := context.WithCancel(c.Request().Context())
+	records := make(chan streamedRecord)
+	go func() {
+		defer close(records)
+		// This goroutine is outside the request's panic recovery, so a panic
+		// in the store ends the stream with an error rather than the process.
+		defer func() {
+			if r := recover(); r != nil {
+				select {
+				case records <- streamedRecord{err: fmt.Errorf("revocation stream panicked: %v", r)}:
+				case <-ctx.Done():
+				}
+			}
+		}()
+		for record, err := range revocations.Stream(ctx, after) {
+			select {
+			case records <- streamedRecord{record: record, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	// Stop the store's stream, and wait for its goroutine to end.
+	defer func() {
+		cancel()
+		for range records {
+		}
+	}()
+
+	ticker := time.NewTicker(keepAlive)
+	defer ticker.Stop()
+	for {
+		select {
+		case streamed, ok := <-records:
+			if !ok {
 				return nil
 			}
-			writeFirehoseError(response, err)
-			// The response committed 200 before the stream began, so the
-			// status cannot carry this. Returning the error is the only
-			// thing an error handler or request logger ever sees; on nil
-			// a failed stream is indistinguishable from a clean one.
-			return fmt.Errorf("streaming revocations: %w", err)
-		}
-		if err := writeFirehoseRecord(response, record); err != nil {
-			return err
+			if err := streamed.err; err != nil {
+				if errors.Is(err, context.Canceled) {
+					return nil
+				}
+				writeFirehoseError(response, err)
+				// The response committed 200 before the stream began, so the
+				// status cannot carry this. Returning the error is the only
+				// thing an error handler or request logger ever sees; on nil
+				// a failed stream is indistinguishable from a clean one.
+				return fmt.Errorf("streaming revocations: %w", err)
+			}
+			if err := writeFirehoseRecord(response, streamed.record); err != nil {
+				return err
+			}
+			ticker.Reset(keepAlive)
+		case <-ticker.C:
+			if _, err := fmt.Fprint(response, ": keep-alive\n\n"); err != nil {
+				// A client that hung up is no failure.
+				if ctx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("writing stream keep-alive: %w", err)
+			}
+			response.Flush()
 		}
 	}
-	return nil
+}
+
+// streamedRecord is one item of a store's stream: a record, or the error that
+// ends the stream.
+type streamedRecord struct {
+	record store.StreamRecord
+	err    error
 }
 
 func revocationHandler(revocations store.RevocationStore) echo.HandlerFunc {
