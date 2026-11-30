@@ -1,6 +1,7 @@
 package fx
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"iter"
@@ -16,6 +17,7 @@ import (
 	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/libforge/identity"
 	"github.com/fil-forge/swarf/pkg/api"
+	swarfclient "github.com/fil-forge/swarf/pkg/client"
 	"github.com/fil-forge/swarf/pkg/store"
 	"github.com/fil-forge/swarf/pkg/store/memory"
 	"github.com/fil-forge/ucantone/client"
@@ -309,6 +311,113 @@ func TestFirehoseRouteDoesNotReportACanceledRequest(t *testing.T) {
 	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/revocations/after/0", nil))
 
 	require.NoError(t, logged().Error)
+}
+
+// A stream after a cursor with no record due must still open: a client, or a
+// proxy in front of the service, that sees no response headers takes the
+// request for a hung one and closes it.
+func TestQuietFirehoseSendsHeadersAtOnce(t *testing.T) {
+	source := &quietFirehoseStore{records: make(chan store.StreamRecord)}
+	serverURL := serveFirehose(t, source, time.Hour)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/revocations/after/0", nil)
+	require.NoError(t, err)
+
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err, "the response headers never arrived")
+	defer response.Body.Close()
+
+	require.Equal(t, []string{"200 OK", "text/event-stream"},
+		[]string{response.Status, response.Header.Get(echo.HeaderContentType)})
+}
+
+// Something on the path can close a connection that carries no bytes for a
+// few minutes, so a quiet stream sends comments.
+func TestQuietFirehoseSendsKeepAliveComments(t *testing.T) {
+	source := &quietFirehoseStore{records: make(chan store.StreamRecord)}
+	serverURL := serveFirehose(t, source, 10*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/revocations/after/0", nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer response.Body.Close()
+
+	lines := bufio.NewScanner(response.Body)
+	var received []string
+	for len(received) < 4 && lines.Scan() {
+		received = append(received, lines.Text())
+	}
+
+	require.Equal(t, []string{": keep-alive", "", ": keep-alive", ""}, received)
+}
+
+// The client reads past the comments to the records, and resumes after the
+// record's cursor rather than anything the comments might set.
+func TestClientStreamsRecordsBetweenKeepAliveComments(t *testing.T) {
+	source := &quietFirehoseStore{records: make(chan store.StreamRecord)}
+	serverURL := serveFirehose(t, source, time.Millisecond)
+	serviceURL, err := url.Parse(serverURL)
+	require.NoError(t, err)
+	id, err := identity.New("", "")
+	require.NoError(t, err)
+	firehose, err := swarfclient.New(id.DID(), *serviceURL)
+	require.NoError(t, err)
+	revocation, path := firehoseRevocation(t)
+	go func() {
+		// Long enough for several comments to go first.
+		time.Sleep(50 * time.Millisecond)
+		source.records <- store.StreamRecord{
+			RevocationRecord: store.RevocationRecord{Revoke: path[len(path)-1].Link(), Cause: revocation, Path: path},
+			Cursor:           store.Cursor{Seq: 5},
+		}
+	}()
+
+	var received []swarfclient.Cursor
+	for event, err := range firehose.StreamAfter(t.Context(), "0") {
+		require.NoError(t, err)
+		received = append(received, event.Cursor)
+		break
+	}
+
+	require.Equal(t, []swarfclient.Cursor{"5"}, received)
+}
+
+// serveFirehose serves the firehose route over HTTP, as a client reaches it,
+// sending a keep-alive comment every keepAlive, and returns the server's URL.
+func serveFirehose(t *testing.T, source store.RevocationStore, keepAlive time.Duration) string {
+	t.Helper()
+	e := echo.New()
+	e.GET("/revocations/after/:cursor", firehoseAfterHandler(source, keepAlive))
+	srv := httptest.NewServer(e)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// quietFirehoseStore streams the records sent on records, and otherwise
+// blocks until the stream's context ends, as a store with no new records
+// does.
+type quietFirehoseStore struct {
+	firehoseTestStore
+	records chan store.StreamRecord
+}
+
+func (s *quietFirehoseStore) Stream(ctx context.Context, _ store.Cursor) iter.Seq2[store.StreamRecord, error] {
+	return func(yield func(store.StreamRecord, error) bool) {
+		for {
+			select {
+			case record := <-s.records:
+				if !yield(record, nil) {
+					return
+				}
+			case <-ctx.Done():
+				yield(store.StreamRecord{}, ctx.Err())
+				return
+			}
+		}
+	}
 }
 
 // observeRequests reports what request-logging middleware sees, which is what

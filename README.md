@@ -122,6 +122,11 @@ data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc
 Records reach the stream in the order Swarf stored them, which is not always
 `recorded_at` order, so `recorded_at` is not a position in the stream.
 
+Swarf sends the response headers as soon as the stream opens, before any
+record is due. While no record arrives, it sends a comment line
+(`: keep-alive`) every 30 seconds, so a proxy or load balancer that closes
+idle connections never closes a quiet stream. SSE clients ignore comments.
+
 Pass `now` instead of a cursor to start at the head of the stream as Swarf's
 database sees it when the request arrives, rather than at a time on the
 client's clock. A stream started at `now` first sends an event with only an
