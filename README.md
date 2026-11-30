@@ -110,16 +110,18 @@ when no revocation exists. For example:
 A Server-Sent Events stream of compact DAG-JSON records, starting after a
 [cursor](#cursors). Each event has `revoke` (the revoked delegation CID),
 `path` (the witness delegation CIDs), `cause` (the revocation invocation CID),
-`issuer` (the DID that issued the revocation) and `recorded_at` (the time the
-record was recorded), and its `id` is the record's cursor. A verifier applies a
-revocation only to a proof chain in which `issuer` issued a delegation, as the
+`authority` (the principal whose authority revokes the delegation: the
+revocation's subject, which Swarf requires to be its issuer) and `recorded_at`
+(the time the record was recorded), and its `id` is the record's cursor. A
+verifier applies a revocation only to a proof chain in which `authority`
+issued the revoked delegation or one above it, as the
 [UCAN revocation specification](https://github.com/ucan-wg/revocation#store)
 describes. Use `0` to stream every stored record. For example:
 
 ```js
 id: 1734
 event: revocation
-data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"path":[{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"}],"cause":{"/":"bafyreif5fzax7oygfafacvxq2ndhtkshz2av5m42hqeixea7giirdxe5dm"},"issuer":"did:key:z6MkrZ1r5XBFZjBU34qyD8fueMbMRkKw17BZaq2ivKFjnz2z","recorded_at":"2026-07-17T09:00:00Z"}
+data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"path":[{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"}],"cause":{"/":"bafyreif5fzax7oygfafacvxq2ndhtkshz2av5m42hqeixea7giirdxe5dm"},"authority":"did:key:z6MkrZ1r5XBFZjBU34qyD8fueMbMRkKw17BZaq2ivKFjnz2z","recorded_at":"2026-07-17T09:00:00Z"}
 ```
 
 Records reach the stream in the order Swarf stored them, which is not always

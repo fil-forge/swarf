@@ -127,10 +127,10 @@ func TestRevocationHappyPath(t *testing.T) {
 				records <- fmt.Errorf("stream returned an unexpected revocation: %s", event.Revocation.Revoke)
 				return
 			}
-			// bob published both revocations, so the stream names bob as their
-			// issuer.
-			if event.Revocation.Issuer != bob.DID() {
-				records <- fmt.Errorf("stream named %s as the issuer of a revocation bob published", event.Revocation.Issuer)
+			// bob published both revocations under his own authority, so the
+			// stream names bob as their authority.
+			if event.Revocation.Authority != bob.DID() {
+				records <- fmt.Errorf("stream named %s as the authority of a revocation bob published", event.Revocation.Authority)
 				return
 			}
 			expecting = expecting[1:]

@@ -25,11 +25,15 @@ type FirehoseRevocation struct {
 	Path []cid.Cid `dagjsongen:"path"`
 	// Cause is the CID of the revocation invocation.
 	Cause cid.Cid `dagjsongen:"cause"`
-	// Issuer is the DID that issued the revocation invocation. A verifier
-	// applies the revocation only to a proof chain in which this DID issued a
-	// delegation, so it needs the issuer without fetching the invocation. A
-	// record without one, or with null, decodes to [did.Undef].
-	Issuer did.DID `dagjsongen:"issuer"`
+	// Authority is the principal whose authority revokes the delegation: the
+	// revocation invocation's subject. Swarf accepts only a revocation whose
+	// subject is also its issuer, so today it is the principal that signed
+	// the revocation; once delegated revocation is supported it may instead
+	// be a principal that delegated /ucan/revoke to the signer. A verifier
+	// applies the revocation only to a proof chain in which this principal
+	// issued the revoked delegation or one above it. A record without one, or
+	// with null, decodes to [did.Undef].
+	Authority did.DID `dagjsongen:"authority"`
 	// RecordedAt is the time the record was recorded.
 	RecordedAt jsg.DagJsonTime `dagjsongen:"recorded_at"`
 }

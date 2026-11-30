@@ -194,7 +194,7 @@ func TestGetAndStream(t *testing.T) {
 		Revoke:     revocation.Link(),
 		Path:       []cid.Cid{revocation.Link()},
 		Cause:      revocation.Link(),
-		Issuer:     issuer.DID(),
+		Authority:  issuer.DID(),
 		RecordedAt: jsg.DagJsonTime(recordedAt),
 	}
 	var streamPayload bytes.Buffer
@@ -232,7 +232,7 @@ func TestGetAndStream(t *testing.T) {
 		require.Equal(t, revocation.Link(), record.Revoke)
 		require.Equal(t, []cid.Cid{revocation.Link()}, record.Path)
 		require.Equal(t, revocation.Link(), record.Cause)
-		require.Equal(t, issuer.DID(), record.Issuer)
+		require.Equal(t, issuer.DID(), record.Authority)
 		require.True(t, record.RecordedAt.Time().Equal(recordedAt))
 		streamed++
 		break
