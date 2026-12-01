@@ -117,7 +117,7 @@ func ReadRevocationsCBOR(r io.Reader) ([]Revocation, error) {
 
 // Validate reports an error if r lacks a field every revocation has: the
 // revoked delegation's CID, the revocation invocation, and a path witness
-// ending with the revoked delegation. A field left out of the encoding, or
+// ending with the revoked delegation, and the time it was recorded. A field left out of the encoding, or
 // null, decodes to its zero value, which these checks catch before anything
 // reads it.
 func (r Revocation) Validate() error {
@@ -142,6 +142,11 @@ func (r Revocation) Validate() error {
 		if proof == nil {
 			return fmt.Errorf("no delegation at proof index %d", i)
 		}
+	}
+	// A recorded_at left out of the encoding decodes to the zero time, which
+	// no encoded value produces: 0 is the Unix epoch.
+	if r.RecordedAt.Time().IsZero() {
+		return errors.New("no recording time")
 	}
 	return nil
 }

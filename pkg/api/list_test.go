@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -83,4 +84,32 @@ func TestRevocationListRefusesIncompleteRecords(t *testing.T) {
 	require.ErrorContains(t, err, "no revocation invocation")
 	_, err = api.ReadRevocationsCBOR(bytes.NewReader([]byte{0x81, 0xa0}))
 	require.ErrorContains(t, err, "no revoked delegation")
+
+	// A record complete but for recorded_at is refused in both encodings.
+	alice, err := ed25519.GenerateIssuer()
+	require.NoError(t, err)
+	cmd, err := command.Parse("/ucan/revoke")
+	require.NoError(t, err)
+	revoked, err := delegation.Delegate(alice, alice.DID(), alice.DID(), cmd)
+	require.NoError(t, err)
+	cause, err := invocation.Invoke(alice, alice.DID(), cmd, nil)
+	require.NoError(t, err)
+	undated := []api.Revocation{{Revoke: revoked.Link(), Cause: cause, Path: []*delegation.Delegation{revoked}}}
+	var data bytes.Buffer
+	require.NoError(t, api.WriteRevocationsDagJSON(&data, undated))
+	withoutTime := regexp.MustCompile(`,"recorded_at":-?\d+`).ReplaceAllString(data.String(), "")
+	require.NotContains(t, withoutTime, "recorded_at")
+	_, err = api.ReadRevocationsDagJSON(strings.NewReader(withoutTime))
+	require.ErrorContains(t, err, "no recording time")
+	data.Reset()
+	require.NoError(t, api.WriteRevocationsCBOR(&data, undated))
+	_, err = api.ReadRevocationsCBOR(&data)
+	require.ErrorContains(t, err, "no recording time", "the zero time encodes as a time before the epoch, which decodes to the same instant")
+
+	// The Unix epoch itself is a recording time.
+	dated := []api.Revocation{{Revoke: revoked.Link(), Cause: cause, Path: []*delegation.Delegation{revoked}, RecordedAt: api.Time(time.Unix(0, 0))}}
+	data.Reset()
+	require.NoError(t, api.WriteRevocationsCBOR(&data, dated))
+	_, err = api.ReadRevocationsCBOR(&data)
+	require.NoError(t, err)
 }
