@@ -217,7 +217,9 @@ func (c *Client) revocationsPage(ctx context.Context, pageURL string) ([]api.Rev
 	if err != nil {
 		return nil, "", fmt.Errorf("decoding revocations: %w", err)
 	}
-	next, err := nextLink(request.URL, response.Header.Values("Link"))
+	// A relative link resolves against the URL of the response it came on,
+	// which after a redirect is the final request's, not the one made here.
+	next, err := nextLink(response.Request.URL, response.Header.Values("Link"))
 	if err != nil {
 		return nil, "", err
 	}
@@ -225,8 +227,8 @@ func (c *Client) revocationsPage(ctx context.Context, pageURL string) ([]api.Rev
 }
 
 // nextLink returns the absolute URL of the rel="next" link among a
-// response's Link headers, resolved against the request URL, or "" when
-// there is none.
+// response's Link headers, resolved against base, the URL of the request that
+// produced the response, or "" when there is none.
 func nextLink(base *url.URL, headers []string) (string, error) {
 	for _, header := range headers {
 		for link := range strings.SplitSeq(header, ",") {

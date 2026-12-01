@@ -775,3 +775,54 @@ func TestRevocationsRefusesAnIncompleteRecord(t *testing.T) {
 	}
 	require.Fail(t, "Revocations yielded nothing")
 }
+
+// A lookup redirected elsewhere takes its next page from where it was
+// redirected to, since a relative link resolves against the final URL.
+func TestRevocationsFollowsLinksFromTheRedirectedURL(t *testing.T) {
+	issuer, err := ed25519.GenerateIssuer()
+	require.NoError(t, err)
+	cmd, err := command.Parse("/ucan/revoke")
+	require.NoError(t, err)
+	revoked, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), cmd)
+	require.NoError(t, err)
+	pages := make([]bytes.Buffer, 2)
+	for i := range pages {
+		cause, err := invocation.Invoke(issuer, did.Undef, cmd, nil)
+		require.NoError(t, err)
+		value := api.Revocation{Revoke: revoked.Link(), Cause: cause, Path: []*delegation.Delegation{revoked}, RecordedAt: api.Time(time.Now())}
+		require.NoError(t, api.WriteRevocationsCBOR(&pages[i], []api.Revocation{value}))
+	}
+	var mu sync.Mutex
+	var requested []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		requested = append(requested, request.URL.RequestURI())
+		mu.Unlock()
+		// The old location redirects and keeps no query, so a page link
+		// resolved against it would only ever reach the first page.
+		if strings.HasPrefix(request.URL.Path, "/old/") {
+			http.Redirect(writer, request, "/new/"+strings.TrimPrefix(request.URL.Path, "/old/"), http.StatusMovedPermanently)
+			return
+		}
+		if request.URL.Query().Get("after") == "" {
+			writer.Header().Set("Link", `<?after=1>; rel="next"`)
+			_, _ = writer.Write(pages[0].Bytes())
+			return
+		}
+		_, _ = writer.Write(pages[1].Bytes())
+	}))
+	defer server.Close()
+	serviceURL, err := url.Parse(server.URL + "/old")
+	require.NoError(t, err)
+	client, err := New(did.Undef, *serviceURL)
+	require.NoError(t, err)
+
+	var listed int
+	for _, err := range client.Revocations(context.Background(), revoked.Link()) {
+		require.NoError(t, err)
+		listed++
+	}
+	require.Equal(t, 2, listed)
+	path := "/revocations/" + revoked.Link().String()
+	require.Equal(t, []string{"/old" + path, "/new" + path, "/new" + path + "?after=1"}, requested)
+}
