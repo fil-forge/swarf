@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/libforge/identity"
 	"github.com/fil-forge/swarf/pkg/api"
 	"github.com/fil-forge/swarf/pkg/store"
@@ -38,22 +39,29 @@ func newLookupFixture(t *testing.T, count int) lookupFixture {
 	revocations := memory.New()
 	issuer, err := ed25519.GenerateIssuer()
 	require.NoError(t, err)
-	cmd, err := command.Parse("/test/revoke")
+	audience, err := ed25519.GenerateIssuer()
 	require.NoError(t, err)
-	revoked, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), cmd)
+	cmd, err := command.Parse("/test/invoke")
 	require.NoError(t, err)
-	other, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), cmd, delegation.WithNonce([]byte("other")))
+	revoked, err := delegation.Delegate(issuer, audience.DID(), issuer.DID(), cmd)
+	require.NoError(t, err)
+	other, err := delegation.Delegate(issuer, audience.DID(), issuer.DID(), cmd)
 	require.NoError(t, err)
 
+	// Each revocation is its own /ucan/revoke invocation of the delegation,
+	// told apart by its nonce.
+	revoke := func(target ucan.Delegation) ucan.Invocation {
+		cause, err := ucancmd.Revoke.Invoke(issuer, issuer.DID(), &ucancmd.RevokeArguments{Revoke: target.Link()}, invocation.WithAudience(id.DID()))
+		require.NoError(t, err)
+		return cause
+	}
 	var causes []ucan.Invocation
 	for i := range count {
-		cause, err := invocation.Invoke(issuer, issuer.DID(), cmd, nil)
-		require.NoError(t, err)
+		cause := revoke(revoked)
 		require.NoError(t, revocations.Add(t.Context(), cause, []ucan.Delegation{revoked}))
 		causes = append(causes, cause)
 		if i == 0 {
-			otherCause, err := invocation.Invoke(issuer, issuer.DID(), cmd, nil)
-			require.NoError(t, err)
+			otherCause := revoke(other)
 			require.NoError(t, revocations.Add(t.Context(), otherCause, []ucan.Delegation{other}))
 		}
 	}
@@ -87,7 +95,7 @@ func TestListRevocationsServesDAGJSONByDefault(t *testing.T) {
 	require.Empty(t, response.Header().Get("Link"))
 	// The tokens are embedded as DAG-JSON, not as DAG-CBOR bytes.
 	require.Contains(t, response.Body.String(), `"proof":[]`)
-	require.Contains(t, response.Body.String(), `"cmd":"/test/revoke"`)
+	require.Contains(t, response.Body.String(), `"cmd":"/ucan/revoke"`)
 
 	revocations, err := api.ReadRevocationsDagJSON(response.Body)
 	require.NoError(t, err)
