@@ -15,6 +15,7 @@ import (
 
 	"github.com/fil-forge/libforge/identity"
 	"github.com/fil-forge/swarf/internal/testutil"
+	"github.com/fil-forge/swarf/pkg/api"
 	swarfclient "github.com/fil-forge/swarf/pkg/client"
 	"github.com/fil-forge/swarf/pkg/config"
 	appfx "github.com/fil-forge/swarf/pkg/fx"
@@ -102,11 +103,11 @@ func TestRevocationHappyPath(t *testing.T) {
 
 	first := revocationPath(t, alice, bob, carol)
 	require.NoError(t, client.Publish(ctx, bob, first[len(first)-1], swarfclient.WithWitnessPath(first[:len(first)-1]...)))
-	record, err := client.Get(ctx, first[len(first)-1].Link())
-	require.NoError(t, err)
+	record := onlyRevocation(t, client, first[len(first)-1].Link())
 	require.NotNil(t, record.Cause)
 	require.Equal(t, first[len(first)-1].Link(), record.Revoke)
 	require.Equal(t, first[len(first)-1].Link(), record.Path[len(record.Path)-1].Link())
+	require.Empty(t, record.Proof)
 
 	second := revocationPath(t, alice, bob, carol)
 	expected := second[len(second)-1].Link()
@@ -152,8 +153,7 @@ func TestRevocationHappyPath(t *testing.T) {
 	third := revocationPath(t, alice, bob, carol)
 	direct := third[len(third)-1]
 	require.NoError(t, client.Publish(ctx, bob, direct))
-	directRecord, err := client.Get(ctx, direct.Link())
-	require.NoError(t, err)
+	directRecord := onlyRevocation(t, client, direct.Link())
 	require.Len(t, directRecord.Path, 1)
 	require.Equal(t, direct.Link(), directRecord.Path[0].Link())
 
@@ -222,6 +222,30 @@ func TestRevocationHappyPath(t *testing.T) {
 		break
 	}
 	require.Equal(t, 1, resumed)
+
+	// alice issued the delegation above the first revoked one, so she can
+	// revoke it too, with the same witness path. Each revocation keeps its
+	// own record, and the lookup lists both in the order they were stored,
+	// each naming its authority as its subject.
+	require.NoError(t, client.Publish(ctx, alice, first[len(first)-1], swarfclient.WithWitnessPath(first[:len(first)-1]...)))
+	var authorities []string
+	for revocation, err := range client.Revocations(ctx, first[len(first)-1].Link()) {
+		require.NoError(t, err)
+		authorities = append(authorities, revocation.Cause.Subject().String())
+	}
+	require.Equal(t, []string{bob.DID().String(), alice.DID().String()}, authorities)
+}
+
+// onlyRevocation returns the one revocation the service has of revoked.
+func onlyRevocation(t *testing.T, client *swarfclient.Client, revoked cid.Cid) api.Revocation {
+	t.Helper()
+	var revocations []api.Revocation
+	for revocation, err := range client.Revocations(t.Context(), revoked) {
+		require.NoError(t, err)
+		revocations = append(revocations, revocation)
+	}
+	require.Len(t, revocations, 1)
+	return revocations[0]
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

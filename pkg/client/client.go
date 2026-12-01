@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	jsg "github.com/alanshaw/dag-json-gen"
 	"github.com/cenkalti/backoff/v5"
 	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/swarf/internal/sse"
@@ -24,7 +23,6 @@ import (
 	"github.com/fil-forge/ucantone/execution"
 	"github.com/fil-forge/ucantone/execution/batch"
 	"github.com/fil-forge/ucantone/ucan"
-	"github.com/fil-forge/ucantone/ucan/delegation"
 	"github.com/fil-forge/ucantone/ucan/invocation"
 	"github.com/ipfs/go-cid"
 )
@@ -167,28 +165,93 @@ func (c *Client) PublishBatch(ctx context.Context, revoker ucan.Issuer, revoked 
 	return nil
 }
 
-// Get retrieves the most recent revocation for delegation.
-func (c *Client) Get(ctx context.Context, delegationCID cid.Cid) (store.RevocationRecord, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint("revocation", delegationCID.String()), nil)
-	if err != nil {
-		return store.RevocationRecord{}, fmt.Errorf("creating revocation request: %w", err)
+// Revocations yields every revocation of the delegation with CID revoked, in
+// the order the service recorded them, fetching them a page at a time. Each
+// holds its signed revocation invocation, whose subject is the revocation's
+// authority: the revocation applies only to proof chains in which the
+// authority issued the revoked delegation or one above it.
+func (c *Client) Revocations(ctx context.Context, revoked cid.Cid) iter.Seq2[api.Revocation, error] {
+	return func(yield func(api.Revocation, error) bool) {
+		next := c.endpoint("revocations", revoked.String())
+		for pages := 0; next != ""; pages++ {
+			if pages == maxPages {
+				yield(api.Revocation{}, fmt.Errorf("revocations of %s run past %d pages", revoked, maxPages))
+				return
+			}
+			page, link, err := c.revocationsPage(ctx, next)
+			if err != nil {
+				yield(api.Revocation{}, err)
+				return
+			}
+			for _, revocation := range page {
+				if !yield(revocation, nil) {
+					return
+				}
+			}
+			next = link
+		}
 	}
+}
+
+// maxPages bounds how many pages Revocations follows for one delegation, so a
+// service whose next links loop cannot keep it going forever.
+const maxPages = 10000
+
+// revocationsPage fetches one page of revocations from pageURL as DAG-CBOR,
+// and returns it with the URL of the next page, or "" when it is the last.
+func (c *Client) revocationsPage(ctx context.Context, pageURL string) ([]api.Revocation, string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("creating revocations request: %w", err)
+	}
+	request.Header.Set("Accept", "application/vnd.ipld.dag-cbor")
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return store.RevocationRecord{}, fmt.Errorf("getting revocation: %w", err)
+		return nil, "", fmt.Errorf("getting revocations: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return store.RevocationRecord{}, store.ErrNotFound
-	}
 	if response.StatusCode != http.StatusOK {
-		return store.RevocationRecord{}, fmt.Errorf("getting revocation: unexpected status %s", response.Status)
+		return nil, "", fmt.Errorf("getting revocations: unexpected status %s", response.Status)
 	}
-	var record api.Revocation
-	if err := record.UnmarshalDagJSON(response.Body); err != nil {
-		return store.RevocationRecord{}, fmt.Errorf("decoding revocation record: %w", err)
+	page, err := api.ReadRevocationsCBOR(response.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("decoding revocations: %w", err)
 	}
-	return decodeRecord(record)
+	next, err := nextLink(request.URL, response.Header.Values("Link"))
+	if err != nil {
+		return nil, "", err
+	}
+	return page, next, nil
+}
+
+// nextLink returns the absolute URL of the rel="next" link among a
+// response's Link headers, resolved against the request URL, or "" when
+// there is none.
+func nextLink(base *url.URL, headers []string) (string, error) {
+	for _, header := range headers {
+		for link := range strings.SplitSeq(header, ",") {
+			target, params, ok := strings.Cut(strings.TrimSpace(link), ";")
+			if !ok {
+				continue
+			}
+			target = strings.TrimSpace(target)
+			if !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") {
+				continue
+			}
+			for param := range strings.SplitSeq(params, ";") {
+				name, value, ok := strings.Cut(strings.TrimSpace(param), "=")
+				if !ok || !strings.EqualFold(name, "rel") || !slices.Contains(strings.Fields(strings.Trim(value, `"`)), "next") {
+					continue
+				}
+				ref, err := url.Parse(target[1 : len(target)-1])
+				if err != nil {
+					return "", fmt.Errorf("parsing next page link: %w", err)
+				}
+				return base.ResolveReference(ref).String(), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // Cursor is a position in the revocation firehose, which the service sends
@@ -414,26 +477,6 @@ func (c *Client) endpoint(parts ...string) string {
 		escaped[i] = url.PathEscape(part)
 	}
 	return base + "/" + strings.Join(escaped, "/")
-}
-
-func decodeRecord(value api.Revocation) (store.RevocationRecord, error) {
-	cause, err := invocation.Decode(value.Cause)
-	if err != nil {
-		return store.RevocationRecord{}, fmt.Errorf("decoding revocation cause: %w", err)
-	}
-	path := make([]ucan.Delegation, len(value.Path))
-	for i, bytes := range value.Path {
-		path[i], err = delegation.Decode(bytes)
-		if err != nil {
-			return store.RevocationRecord{}, fmt.Errorf("decoding delegation at path index %d: %w", i, err)
-		}
-	}
-	return store.RevocationRecord{
-		Revoke:     value.Revoke,
-		Cause:      cause,
-		Path:       path,
-		RecordedAt: jsg.DagJsonTime(value.RecordedAt).Time(),
-	}, nil
 }
 
 type clientConfig struct {

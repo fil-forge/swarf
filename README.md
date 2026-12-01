@@ -38,14 +38,16 @@ The service defaults to `did:web:swarf.forgery.network` at
 
 ### `swarf get <revoke-cid>`
 
-Retrieve a revocation’s DAG-JSON record with:
+List every revocation of a delegation with:
 
 ```sh
 swarf get <revoke-cid>
 ```
 
-The command prints the service response and exits silently if the revocation is
-not found. Override the service endpoint with `--service-url`.
+The command prints each revocation as a DAG-JSON record on its own line, in
+the order Swarf recorded them, following the lookup's pages, and prints
+nothing if the delegation has not been revoked. Override the service endpoint
+with `--service-url`.
 
 ### `swarf stream`
 
@@ -87,22 +89,100 @@ with one database write, so they share the same `recorded_at`. If that write
 fails, every revocation of the request gets a short-lived error receipt;
 retrying is safe.
 
-### `GET /revocation/:cid`
+### `GET /revocations/:cid`
 
-Retrieves the most recent revocation for a delegation. It returns a DAG-JSON
-record containing `revoke` (the delegation CID), `cause` (the CBOR-encoded
-revocation invocation), and CBOR-encoded witness delegation blocks, or `404`
-when no revocation exists. For example:
+Lists the revocations of the delegation `:cid`, oldest first, as an array of
+records. A delegation can have several: each `/ucan/revoke` invocation that
+revokes it gets its own record, and a verifier applies each one only to the
+proof chains its authority is in. A delegation with no revocations gets `[]`.
+
+Each record has `revoke` (the delegation CID), `cause` (the revocation
+invocation), `path` (the witness delegations, root first), `proof` (the
+delegations of `/ucan/revoke` from the revocation's authority to its issuer,
+always empty while Swarf requires the two to be the same principal) and
+`recorded_at` (when the record was recorded, in nanoseconds since the Unix
+epoch). The authority is the subject of `cause`. The invocation and the
+delegations are embedded as UCAN envelopes in the response's own encoding,
+so a client converts each back to DAG-CBOR to check its signature.
+
+The response is DAG-JSON (`application/vnd.ipld.dag-json`) unless the
+request's `Accept` header prefers DAG-CBOR (`application/vnd.ipld.dag-cbor`).
+An `Accept` header that allows neither gets `406`.
+
+A page holds at most 100 records, or `limit` when the query names a smaller
+one. When more records follow, a `Link` header with `rel="next"` names the
+next page, which starts `after` the cursor of the page's last record; no
+`Link` header means the client has every record. A delegation's list only
+grows, until the delegation expires and its records are removed, so responses
+are `Cache-Control: no-cache` with an `ETag`, and a request whose
+`If-None-Match` matches gets `304`. For example:
 
 ```json
-{
-  "revoke": {"/": "bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},
-  "cause": {"/": {"bytes": "omF2AWNjYXBnL3VjYW4vcmV2b2tl"}},
-  "path": [
-    {"/": {"bytes": "omF2AWNjYXBsL3Rlc3QvaW52b2tl"}}
-  ],
-  "recorded_at": "2026-07-17T09:00:00Z"
-}
+[
+  {
+    "cause": [
+      {
+        "/": {
+          "bytes": "qYiSxrb9ji5hlGtkhpfnaVipsRH7gAZE38JVp7BNgPvF8lusdz/5J7UQr9Q+lQEokWRkHPXvTcK+THB2d4gpDQ"
+        }
+      },
+      {
+        "h": {
+          "/": {
+            "bytes": "NAHtAe0BE3E"
+          }
+        },
+        "ucan/inv@1.0.0-rc.1": {
+          "args": {},
+          "cmd": "/test/revoke",
+          "exp": 1796127251,
+          "iss": "did:key:z6MkhGsQ2sfKvzD9z88QsMq6uErMNeNgKDyrZ6nFJ7JK6tAH",
+          "nonce": {
+            "/": {
+              "bytes": "DEorEgTKzvi+1kw1VHJ6HQ"
+            }
+          },
+          "prf": [],
+          "sub": "did:key:z6MkhGsQ2sfKvzD9z88QsMq6uErMNeNgKDyrZ6nFJ7JK6tAH"
+        }
+      }
+    ],
+    "path": [
+      [
+        {
+          "/": {
+            "bytes": "uneOyRcWM2oElGdmuQp9b1YIEM6c+hfwu5Z6Pdou4jSKH0+UQ3mQ0kJ/EWdzF34hlkvZoIQOvoIFfIKD6qZ4Cg"
+          }
+        },
+        {
+          "h": {
+            "/": {
+              "bytes": "NAHtAe0BE3E"
+            }
+          },
+          "ucan/dlg@1.0.0-rc.1": {
+            "aud": "did:key:z6MkhGsQ2sfKvzD9z88QsMq6uErMNeNgKDyrZ6nFJ7JK6tAH",
+            "cmd": "/test/revoke",
+            "exp": 1796127251,
+            "iss": "did:key:z6MkhGsQ2sfKvzD9z88QsMq6uErMNeNgKDyrZ6nFJ7JK6tAH",
+            "nonce": {
+              "/": {
+                "bytes": "zWSTdPYQiQvQaJuB8Yalkg"
+              }
+            },
+            "pol": [],
+            "sub": "did:key:z6MkhGsQ2sfKvzD9z88QsMq6uErMNeNgKDyrZ6nFJ7JK6tAH"
+          }
+        }
+      ]
+    ],
+    "proof": [],
+    "recorded_at": 1796127221507672000,
+    "revoke": {
+      "/": "bafyreihfp2fbrxyclmuoghejsyqxouptf77zcwgi5qnazl73bws5w3jzha"
+    }
+  }
+]
 ```
 
 ### `GET /revocations/after/:cursor`
@@ -112,16 +192,17 @@ A Server-Sent Events stream of compact DAG-JSON records, starting after a
 `path` (the witness delegation CIDs), `cause` (the revocation invocation CID),
 `authority` (the principal whose authority revokes the delegation: the
 revocation's subject, which Swarf requires to be its issuer) and `recorded_at`
-(the time the record was recorded), and its `id` is the record's cursor. A
-verifier applies a revocation only to a proof chain in which `authority`
-issued the revoked delegation or one above it, as the
+(the time the record was recorded, in nanoseconds since the Unix epoch), and
+its `id` is the record's cursor. A verifier applies a revocation only to a
+proof chain in which `authority` issued the revoked delegation or one above
+it, as the
 [UCAN revocation specification](https://github.com/ucan-wg/revocation#store)
 describes. Use `0` to stream every stored record. For example:
 
 ```js
 id: 1734
 event: revocation
-data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"path":[{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"}],"cause":{"/":"bafyreif5fzax7oygfafacvxq2ndhtkshz2av5m42hqeixea7giirdxe5dm"},"authority":"did:key:z6MkrZ1r5XBFZjBU34qyD8fueMbMRkKw17BZaq2ivKFjnz2z","recorded_at":"2026-07-17T09:00:00Z"}
+data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"path":[{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"}],"cause":{"/":"bafyreif5fzax7oygfafacvxq2ndhtkshz2av5m42hqeixea7giirdxe5dm"},"authority":"did:key:z6MkrZ1r5XBFZjBU34qyD8fueMbMRkKw17BZaq2ivKFjnz2z","recorded_at":1784278800000000000}
 ```
 
 Records reach the stream in the order Swarf stored them, which is not always
@@ -189,7 +270,7 @@ against has to survive its restarts too.
 A delegation that has expired is refused whether or not it was revoked, so
 Swarf removes a revocation once the delegation it revokes has been expired for
 an hour. It checks when it starts and every hour after. From then on
-`GET /revocation/:cid` answers `404` for that delegation, and a stream that
+`GET /revocations/:cid` no longer lists it, and a stream that
 starts before the record skips it. A revocation of a delegation that never
 expires is kept for good, so give a delegation an expiry if its revocation
 should not be.

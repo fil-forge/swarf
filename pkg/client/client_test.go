@@ -173,23 +173,23 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestGetAndStream(t *testing.T) {
+func TestRevocationsAndStream(t *testing.T) {
 	issuer, err := identity.New("", "")
 	require.NoError(t, err)
 	command, err := command.Parse("/test/revoke")
 	require.NoError(t, err)
 	revocation, err := invocation.Invoke(issuer, did.Undef, command, nil)
 	require.NoError(t, err)
-	encoded, err := invocation.Encode(revocation)
+	again, err := invocation.Invoke(issuer, did.Undef, command, nil, invocation.WithNonce([]byte("again")))
 	require.NoError(t, err)
 	recordedAt := time.Now().UTC().Round(0)
-	lookupValue := api.Revocation{
-		Revoke:     revocation.Link(),
-		Cause:      encoded,
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+	// The lookup answers in two pages, the first linking to the second.
+	pages := make([]bytes.Buffer, 2)
+	for i, cause := range []*invocation.Invocation{revocation, again} {
+		value := api.Revocation{Revoke: revocation.Link(), Cause: cause, RecordedAt: api.Time(recordedAt)}
+		require.NoError(t, api.WriteRevocationsCBOR(&pages[i], []api.Revocation{value}))
 	}
-	var lookupPayload bytes.Buffer
-	require.NoError(t, lookupValue.MarshalDagJSON(&lookupPayload))
+	lookupPath := "/revocations/" + revocation.Link().String()
 	streamValue := api.FirehoseRevocation{
 		Revoke:     revocation.Link(),
 		Path:       []cid.Cid{revocation.Link()},
@@ -201,9 +201,18 @@ func TestGetAndStream(t *testing.T) {
 	require.NoError(t, streamValue.MarshalDagJSON(&streamPayload))
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
-		case "/revocation/" + revocation.Link().String():
-			writer.Header().Set("Content-Type", "application/vnd.ipld.dag-json")
-			_, _ = writer.Write(lookupPayload.Bytes())
+		case lookupPath:
+			if request.Header.Get("Accept") != "application/vnd.ipld.dag-cbor" {
+				http.Error(writer, "not acceptable", http.StatusNotAcceptable)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/vnd.ipld.dag-cbor")
+			if request.URL.Query().Get("after") == "" {
+				writer.Header().Set("Link", `<`+lookupPath+`?after=1&limit=1>; rel="next"`)
+				_, _ = writer.Write(pages[0].Bytes())
+				return
+			}
+			_, _ = writer.Write(pages[1].Bytes())
 		case "/revocations/after/0":
 			writer.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprintf(writer, "event: revocation\ndata: %s\n\n", streamPayload.String())
@@ -217,11 +226,14 @@ func TestGetAndStream(t *testing.T) {
 	client, err := New(issuer.DID(), *serviceURL)
 	require.NoError(t, err)
 
-	record, err := client.Get(context.Background(), revocation.Link())
-	require.NoError(t, err)
-	require.Equal(t, revocation.Link(), record.Revoke)
-	require.Equal(t, revocation.Link(), record.Cause.Link())
-	require.True(t, record.RecordedAt.Equal(recordedAt))
+	var causes []cid.Cid
+	for record, err := range client.Revocations(context.Background(), revocation.Link()) {
+		require.NoError(t, err)
+		require.Equal(t, revocation.Link(), record.Revoke)
+		require.True(t, record.RecordedAt.Time().Equal(recordedAt))
+		causes = append(causes, record.Cause.Link())
+	}
+	require.Equal(t, []cid.Cid{revocation.Link(), again.Link()}, causes)
 
 	// The stream reconnects when a connection ends, so stop after the
 	// expected record instead of draining the iterator.
@@ -717,4 +729,27 @@ func TestStreamLargeEvent(t *testing.T) {
 		require.ErrorContains(t, got, "exceeds",
 			"the event was buffered and rejected by the decoder, not by the size bound")
 	})
+}
+
+func TestNextLink(t *testing.T) {
+	base, err := url.Parse("https://swarf.example.com/revocations/bafy?limit=2")
+	require.NoError(t, err)
+	for name, test := range map[string]struct {
+		headers []string
+		want    string
+	}{
+		"none":     {nil, ""},
+		"relative": {[]string{`</revocations/bafy?after=7&limit=2>; rel="next"`}, "https://swarf.example.com/revocations/bafy?after=7&limit=2"},
+		"among others": {
+			[]string{`<https://example.com/docs>; rel="help", </revocations/bafy?after=9>; rel="prev next"`},
+			"https://swarf.example.com/revocations/bafy?after=9",
+		},
+		"not next": {[]string{`</revocations/bafy?after=1>; rel="prev"`}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := nextLink(base, test.headers)
+			require.NoError(t, err)
+			require.Equal(t, test.want, got)
+		})
+	}
 }

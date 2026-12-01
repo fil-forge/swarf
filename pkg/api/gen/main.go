@@ -1,4 +1,4 @@
-//go:generate go run -tags codegen .
+//go:generate go run -tags swarfcodegen .
 
 package main
 
@@ -7,20 +7,32 @@ import (
 
 	jsg "github.com/alanshaw/dag-json-gen"
 	"github.com/fil-forge/swarf/pkg/api"
+	cbg "github.com/whyrusleeping/cbor-gen"
 )
 
-const buildTag = "//go:build !codegen\n\n"
+const buildTag = "//go:build !swarfcodegen\n\n"
 
-func main() {
-	const output = "../json_gen.go"
-	if err := jsg.WriteMapEncodersToFile(output, "api", api.Revocation{}, api.FirehoseRevocation{}); err != nil {
-		panic(err)
-	}
-	data, err := os.ReadFile(output)
+func tag(path string) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		panic(err)
 	}
-	if err := os.WriteFile(output, append([]byte(buildTag), data...), 0644); err != nil {
+	if err := os.WriteFile(path, append([]byte(buildTag), data...), 0644); err != nil {
 		panic(err)
 	}
+}
+
+func main() {
+	const (
+		jsonFile = "../json_gen.go"
+		cborFile = "../cbor_gen.go"
+	)
+	if err := jsg.WriteMapEncodersToFile(jsonFile, "api", api.Revocation{}, api.FirehoseRevocation{}); err != nil {
+		panic(err)
+	}
+	if err := cbg.WriteMapEncodersToFile(cborFile, "api", api.Revocation{}); err != nil {
+		panic(err)
+	}
+	tag(jsonFile)
+	tag(cborFile)
 }

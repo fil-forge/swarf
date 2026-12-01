@@ -40,8 +40,6 @@ import (
 	_ "github.com/fil-forge/ucantone/multikey/secp256k1/verifier"
 	"github.com/fil-forge/ucantone/server"
 	"github.com/fil-forge/ucantone/ucan"
-	"github.com/fil-forge/ucantone/ucan/delegation"
-	"github.com/fil-forge/ucantone/ucan/invocation"
 	"github.com/fil-forge/ucantone/ucan/receipt"
 	"github.com/fil-forge/ucantone/validator"
 	"github.com/ipfs/go-cid"
@@ -405,9 +403,9 @@ func newEchoServer(id identity.Identity, ucanServer *server.HTTPServer, revocati
 	e.GET("/", serverInfoHandler(id))
 	e.GET("/health", healthHandler)
 	e.GET("/.well-known/did.json", didDocumentHandler(id))
-	e.GET("/revocation/:cid", revocationHandler(revocations))
 	e.GET("/revocations/head", firehoseHeadHandler(revocations))
 	e.GET("/revocations/after/:cursor", firehoseAfterHandler(revocations, firehoseKeepAliveInterval))
+	e.GET("/revocations/:cid", listRevocationsHandler(revocations))
 	e.POST("/", echo.WrapHandler(ucanServer))
 	return e
 }
@@ -655,28 +653,6 @@ type streamedRecord struct {
 	err    error
 }
 
-func revocationHandler(revocations store.RevocationStore) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		delegation, err := cid.Decode(c.Param("cid"))
-		if err != nil {
-			return echo.NewHTTPError(http.StatusBadRequest, "invalid delegation CID")
-		}
-		record, err := revocations.Get(c.Request().Context(), delegation)
-		if errors.Is(err, store.ErrNotFound) {
-			return echo.NewHTTPError(http.StatusNotFound, "revocation not found")
-		}
-		if err != nil {
-			return fmt.Errorf("getting revocation: %w", err)
-		}
-		data, err := encodeRevocationRecord(record)
-		if err != nil {
-			return fmt.Errorf("encoding revocation: %w", err)
-		}
-		c.Response().Header().Set(echo.HeaderCacheControl, "public, max-age=31536000, immutable")
-		return c.Blob(http.StatusOK, "application/vnd.ipld.dag-json", data)
-	}
-}
-
 func writeFirehoseRecord(response *echo.Response, record store.StreamRecord) error {
 	path := make([]cid.Cid, len(record.Path))
 	for i, delegation := range record.Path {
@@ -697,32 +673,6 @@ func writeFirehoseRecord(response *echo.Response, record store.StreamRecord) err
 	}
 	response.Flush()
 	return nil
-}
-
-func encodeRevocationRecord(record store.RevocationRecord) ([]byte, error) {
-	cause, err := invocation.Encode(record.Cause)
-	if err != nil {
-		return nil, fmt.Errorf("encoding revocation cause: %w", err)
-	}
-	path := make([][]byte, len(record.Path))
-	for i, dlg := range record.Path {
-		path[i], err = delegation.Encode(dlg)
-		if err != nil {
-			return nil, fmt.Errorf("encoding delegation at path index %d: %w", i, err)
-		}
-	}
-	value := api.Revocation{
-		Revoke:     record.Revoke,
-		Cause:      cause,
-		Path:       path,
-		RecordedAt: jsg.DagJsonTime(record.RecordedAt),
-	}
-	var data bytes.Buffer
-	err = value.MarshalDagJSON(&data)
-	if err != nil {
-		return nil, fmt.Errorf("encoding revocation record as DAG-JSON: %w", err)
-	}
-	return data.Bytes(), nil
 }
 
 func encodeFirehoseEvent(event api.FirehoseRevocation) ([]byte, error) {
