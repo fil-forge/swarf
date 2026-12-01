@@ -1,3 +1,5 @@
+//go:build !swarfcodegen
+
 package api
 
 import (

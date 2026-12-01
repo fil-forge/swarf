@@ -3,6 +3,7 @@ package api
 
 import (
 	"io"
+	"strconv"
 	"time"
 
 	jsg "github.com/alanshaw/dag-json-gen"
@@ -52,22 +53,38 @@ type FirehoseRevocation struct {
 	// with null, decodes to [did.Undef].
 	Authority did.DID `dagjsongen:"authority"`
 	// RecordedAt is the time the record was recorded.
-	RecordedAt jsg.DagJsonTime `dagjsongen:"recorded_at"`
+	RecordedAt Time `dagjsongen:"recorded_at"`
 }
 
-// Time is a time encoded as an integer count of nanoseconds since the Unix
-// epoch, in DAG-JSON and DAG-CBOR alike, as the firehose's recorded_at is.
+// Time is a time encoded as an integer count of seconds since the Unix
+// epoch, in DAG-JSON and DAG-CBOR alike, as UCAN encodes its times. Encoding
+// drops any fraction of a second.
 type Time time.Time
 
 // Time returns t as a [time.Time].
 func (t Time) Time() time.Time { return time.Time(t) }
 
-func (t Time) MarshalDagJSON(w io.Writer) error { return jsg.DagJsonTime(t).MarshalDagJSON(w) }
-
-func (t *Time) UnmarshalDagJSON(r io.Reader) error {
-	return (*jsg.DagJsonTime)(t).UnmarshalDagJSON(r)
+func (t Time) MarshalDagJSON(w io.Writer) error {
+	_, err := io.WriteString(w, strconv.FormatInt(t.Time().Unix(), 10))
+	return err
 }
 
-func (t Time) MarshalCBOR(w io.Writer) error { return cbg.CborTime(t).MarshalCBOR(w) }
+func (t *Time) UnmarshalDagJSON(r io.Reader) error {
+	seconds, err := jsg.NewDagJsonReader(r).ReadNumberAsInt64()
+	if err != nil {
+		return err
+	}
+	*t = Time(time.Unix(seconds, 0).UTC())
+	return nil
+}
 
-func (t *Time) UnmarshalCBOR(r io.Reader) error { return (*cbg.CborTime)(t).UnmarshalCBOR(r) }
+func (t Time) MarshalCBOR(w io.Writer) error { return cbg.CborInt(t.Time().Unix()).MarshalCBOR(w) }
+
+func (t *Time) UnmarshalCBOR(r io.Reader) error {
+	var seconds cbg.CborInt
+	if err := seconds.UnmarshalCBOR(r); err != nil {
+		return err
+	}
+	*t = Time(time.Unix(int64(seconds), 0).UTC())
+	return nil
+}

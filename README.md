@@ -100,7 +100,7 @@ Each record has `revoke` (the delegation CID), `cause` (the revocation
 invocation), `path` (the witness delegations, root first), `proof` (the
 delegations of `/ucan/revoke` from the revocation's authority to its issuer,
 always empty while Swarf requires the two to be the same principal) and
-`recorded_at` (when the record was recorded, in nanoseconds since the Unix
+`recorded_at` (when the record was recorded, in seconds since the Unix
 epoch). The authority is the subject of `cause`. The invocation and the
 delegations are embedded as UCAN envelopes in the response's own encoding,
 so a client converts each back to DAG-CBOR to check its signature.
@@ -183,7 +183,7 @@ are `Cache-Control: no-cache` with an `ETag`, and a request whose
       ]
     ],
     "proof": [],
-    "recorded_at": 1796128072460820000,
+    "recorded_at": 1796128072,
     "revoke": {
       "/": "bafyreidmcmyv2zm5kelcka3deukonvzscaln55d67dtilogwz53v4wumwe"
     }
@@ -198,7 +198,7 @@ A Server-Sent Events stream of compact DAG-JSON records, starting after a
 `path` (the witness delegation CIDs), `cause` (the revocation invocation CID),
 `authority` (the principal whose authority revokes the delegation: the
 revocation's subject, which Swarf requires to be its issuer) and `recorded_at`
-(the time the record was recorded, in nanoseconds since the Unix epoch), and
+(the time the record was recorded, in seconds since the Unix epoch), and
 its `id` is the record's cursor. A verifier applies a revocation only to a
 proof chain in which `authority` issued the revoked delegation or one above
 it, as the
@@ -208,7 +208,7 @@ describes. Use `0` to stream every stored record. For example:
 ```js
 id: 1734
 event: revocation
-data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"path":[{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"}],"cause":{"/":"bafyreif5fzax7oygfafacvxq2ndhtkshz2av5m42hqeixea7giirdxe5dm"},"authority":"did:key:z6MkrZ1r5XBFZjBU34qyD8fueMbMRkKw17BZaq2ivKFjnz2z","recorded_at":1784278800000000000}
+data: {"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"path":[{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"}],"cause":{"/":"bafyreif5fzax7oygfafacvxq2ndhtkshz2av5m42hqeixea7giirdxe5dm"},"authority":"did:key:z6MkrZ1r5XBFZjBU34qyD8fueMbMRkKw17BZaq2ivKFjnz2z","recorded_at":1784278800}
 ```
 
 Records reach the stream in the order Swarf stored them, which is not always

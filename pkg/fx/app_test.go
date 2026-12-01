@@ -102,7 +102,7 @@ func TestFirehoseRouteStreamsRecords(t *testing.T) {
 	require.NoError(t, err)
 	witness, err := delegation.Delegate(id, did.Undef, id.DID(), command)
 	require.NoError(t, err)
-	recordedAt := time.Now().UTC().Round(0)
+	recordedAt := time.Now().UTC().Truncate(time.Second)
 	source := &firehoseTestStore{
 		record: store.RevocationRecord{Revoke: witness.Link(), Cause: revocation, Path: []ucan.Delegation{witness}, RecordedAt: recordedAt},
 		cursor: store.Cursor{Seq: 42},

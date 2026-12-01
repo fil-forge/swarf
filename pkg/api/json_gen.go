@@ -466,7 +466,7 @@ func (t *FirehoseRevocation) MarshalDagJSON(w io.Writer) error {
 		}
 	}
 
-	// t.RecordedAt (typegen.DagJsonTime) (struct)
+	// t.RecordedAt (api.Time) (struct)
 	if len("recorded_at") > 8192 {
 		return fmt.Errorf("string in field \"recorded_at\" was too long")
 	}
@@ -605,7 +605,7 @@ func (t *FirehoseRevocation) UnmarshalDagJSON(r io.Reader) (err error) {
 
 				}
 
-				// t.RecordedAt (typegen.DagJsonTime) (struct)
+				// t.RecordedAt (api.Time) (struct)
 			case "recorded_at":
 
 				if err := t.RecordedAt.UnmarshalDagJSON(jr); err != nil {

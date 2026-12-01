@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	jsg "github.com/alanshaw/dag-json-gen"
 	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/libforge/diddoc"
 	"github.com/fil-forge/libforge/identity"
@@ -663,7 +662,7 @@ func writeFirehoseRecord(response *echo.Response, record store.StreamRecord) err
 		Path:       path,
 		Cause:      record.Cause.Link(),
 		Authority:  record.Cause.Subject(),
-		RecordedAt: jsg.DagJsonTime(record.RecordedAt),
+		RecordedAt: api.Time(record.RecordedAt),
 	})
 	if err != nil {
 		return err

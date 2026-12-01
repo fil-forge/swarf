@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	jsg "github.com/alanshaw/dag-json-gen"
 	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/libforge/identity"
 	"github.com/fil-forge/swarf/internal/sse"
@@ -182,7 +181,7 @@ func TestRevocationsAndStream(t *testing.T) {
 	require.NoError(t, err)
 	again, err := invocation.Invoke(issuer, did.Undef, command, nil, invocation.WithNonce([]byte("again")))
 	require.NoError(t, err)
-	recordedAt := time.Now().UTC().Round(0)
+	recordedAt := time.Now().UTC().Truncate(time.Second)
 	// The lookup answers in two pages, the first linking to the second.
 	pages := make([]bytes.Buffer, 2)
 	for i, cause := range []*invocation.Invocation{revocation, again} {
@@ -195,7 +194,7 @@ func TestRevocationsAndStream(t *testing.T) {
 		Path:       []cid.Cid{revocation.Link()},
 		Cause:      revocation.Link(),
 		Authority:  issuer.DID(),
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+		RecordedAt: api.Time(recordedAt),
 	}
 	var streamPayload bytes.Buffer
 	require.NoError(t, streamValue.MarshalDagJSON(&streamPayload))
@@ -597,7 +596,7 @@ func firehoseRecord(t *testing.T, recordedAt time.Time) api.FirehoseRevocation {
 		Revoke:     revocation.Link(),
 		Path:       []cid.Cid{revocation.Link()},
 		Cause:      revocation.Link(),
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+		RecordedAt: api.Time(recordedAt),
 	}
 }
 
@@ -627,7 +626,7 @@ func TestStreamLargeEvent(t *testing.T) {
 	require.NoError(t, err)
 	revocation, err := invocation.Invoke(issuer, did.Undef, cmd, nil)
 	require.NoError(t, err)
-	recordedAt := time.Now().UTC().Round(0)
+	recordedAt := time.Now().UTC().Truncate(time.Second)
 
 	// ~2000 CIDs puts the encoded event well past 64 KiB and well under 4 MiB.
 	path := make([]cid.Cid, 2000)
@@ -638,7 +637,7 @@ func TestStreamLargeEvent(t *testing.T) {
 		Revoke:     revocation.Link(),
 		Path:       path,
 		Cause:      revocation.Link(),
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+		RecordedAt: api.Time(recordedAt),
 	}
 	var payload bytes.Buffer
 	require.NoError(t, value.MarshalDagJSON(&payload))
