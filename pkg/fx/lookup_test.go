@@ -228,10 +228,15 @@ func TestNegotiateMediaType(t *testing.T) {
 		mediaTypeDagCBOR:                 mediaTypeDagCBOR,
 		"*/*, " + mediaTypeDagCBOR:       mediaTypeDagCBOR,
 		mediaTypeDagCBOR + ";q=0.5, */*": mediaTypeDagJSON,
-		mediaTypeDagJSON + ";q=0.1, " + mediaTypeDagCBOR + ";q=0.2": mediaTypeDagCBOR,
-		"text/html, " + mediaTypeDagJSON:                            mediaTypeDagJSON,
-		"text/html":                                                 "",
-		mediaTypeDagCBOR + ";q=0":                                   "",
+		mediaTypeDagJSON + ";q=0.1, " + mediaTypeDagCBOR + ";q=0.2":  mediaTypeDagCBOR,
+		"text/html, " + mediaTypeDagJSON:                             mediaTypeDagJSON,
+		"text/html":                                                  "",
+		mediaTypeDagCBOR + ";q=0":                                    "",
+		mediaTypeDagJSON + ";q=0, */*":                               mediaTypeDagCBOR,
+		mediaTypeDagJSON + ";q=0, application/*;q=0.5":               mediaTypeDagCBOR,
+		mediaTypeDagCBOR + ";q=0, */*":                               mediaTypeDagJSON,
+		mediaTypeDagJSON + ";q=0, " + mediaTypeDagCBOR + ";q=0, */*": "",
+		"application/*;q=0.2, */*;q=0.9":                             mediaTypeDagJSON,
 	} {
 		got, ok := negotiateMediaType(accept)
 		require.Equal(t, want != "", ok, "Accept: %q", accept)

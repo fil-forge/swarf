@@ -100,28 +100,25 @@ func listRevocationsHandler(revocations store.RevocationStore) echo.HandlerFunc 
 }
 
 // negotiateMediaType picks the media type to serve a list as from an Accept
-// header: DAG-CBOR when the client prefers it, otherwise DAG-JSON. It reports
-// false when the header accepts neither. At equal quality, a type named
-// outright beats a wildcard.
+// header. Each media type takes the quality of the most specific range in the
+// header that matches it: the type itself, then application/*, then */*. The
+// type with the higher quality wins; at equal quality, the one a more specific
+// range names wins, so naming DAG-CBOR beside */* asks for it, and otherwise
+// DAG-JSON wins. It reports false when the header accepts neither, including
+// when it gives both q=0.
 func negotiateMediaType(accept string) (string, bool) {
 	if strings.TrimSpace(accept) == "" {
 		return mediaTypeDagJSON, true
 	}
-	best, bestQ, bestExact := "", 0.0, false
+	// quality[i] is the quality the most specific matching range gives
+	// mediaTypes[i], and specificity[i] how specific that range is: 0 for
+	// none, 1 for */*, 2 for application/*, 3 for the type itself.
+	mediaTypes := [2]string{mediaTypeDagJSON, mediaTypeDagCBOR}
+	var quality [2]float64
+	var specificity [2]int
 	for part := range strings.SplitSeq(accept, ",") {
 		params := strings.Split(part, ";")
-		var candidate string
-		exact := true
-		switch strings.ToLower(strings.TrimSpace(params[0])) {
-		case mediaTypeDagJSON:
-			candidate = mediaTypeDagJSON
-		case mediaTypeDagCBOR:
-			candidate = mediaTypeDagCBOR
-		case "*/*", "application/*":
-			candidate, exact = mediaTypeDagJSON, false
-		default:
-			continue
-		}
+		mediaRange := strings.ToLower(strings.TrimSpace(params[0]))
 		q := 1.0
 		for _, param := range params[1:] {
 			name, value, ok := strings.Cut(param, "=")
@@ -132,14 +129,31 @@ func negotiateMediaType(accept string) (string, bool) {
 				q = parsed
 			}
 		}
-		if q > bestQ || (q == bestQ && exact && !bestExact) {
-			best, bestQ, bestExact = candidate, q, exact
+		for i, mediaType := range mediaTypes {
+			var level int
+			switch mediaRange {
+			case mediaType:
+				level = 3
+			case "application/*":
+				level = 2
+			case "*/*":
+				level = 1
+			default:
+				continue
+			}
+			if level > specificity[i] {
+				quality[i], specificity[i] = q, level
+			}
 		}
 	}
-	if bestQ <= 0 {
+	best := 0
+	if quality[1] > quality[0] || (quality[1] == quality[0] && specificity[1] > specificity[0]) {
+		best = 1
+	}
+	if quality[best] <= 0 {
 		return "", false
 	}
-	return best, true
+	return mediaTypes[best], true
 }
 
 // listETag returns the entity tag of a page of a delegation's revocations.

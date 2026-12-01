@@ -332,7 +332,11 @@ err := client.Publish(ctx, revoker, revoked)
 // someone else further down a chain you are involved in.
 err = client.Publish(ctx, revoker, revoked, swarfclient.WithWitnessPath(path...))
 
-record, err := client.Get(ctx, delegationCID)
+// List every revocation of a delegation, following the pages.
+for revocation, err := range client.Revocations(ctx, delegationCID) {
+    // revocation.Cause is the signed /ucan/revoke invocation; its subject is
+    // the revocation's authority.
+}
 
 // Before following the stream for the first time, store its head.
 head, err := client.Head(ctx)
@@ -348,8 +352,11 @@ for event, err := range client.StreamAfter(ctx, head) {
 
 `Publish` self-signs the revocation invocation with the passed revoker, which
 must be the issuer of the revoked delegation or appear as an issuer in the
-witness path provided with `WithWitnessPath`. `Get` returns a full
-`store.RevocationRecord`. `StreamAfter` returns compact
+witness path provided with `WithWitnessPath`. `Revocations` yields
+each `api.Revocation` of a delegation in the order Swarf recorded them,
+holding the signed invocation and delegations, and follows the lookup's pages
+until the last. A verifier applies each one only to the proof chains its
+authority is in. `StreamAfter` returns compact
 `api.FirehoseRevocation` values as `Event`s with their cursors, and reconnects
 when the stream is interrupted, resuming after the last event received. A
 `409` ends the stream with an error wrapping `ErrCursorRefused`. `Head`
