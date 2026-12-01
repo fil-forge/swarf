@@ -3,7 +3,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -150,33 +149,28 @@ func (s *Store) AddBatch(ctx context.Context, revocations []store.Revocation) er
 	return nil
 }
 
-// Get retrieves the most recently stored revocation record for a delegation.
-func (s *Store) Get(ctx context.Context, revoked cid.Cid) (store.RevocationRecord, error) {
-	row := s.pool.QueryRow(
+// List returns up to limit of the records of revocations of revoked after
+// the after cursor, in seq order.
+func (s *Store) List(ctx context.Context, revoked cid.Cid, after store.Cursor, limit int) ([]store.StreamRecord, error) {
+	if after.Seq > math.MaxInt64 || limit <= 0 {
+		// seq is a BIGINT, so no row is after this cursor.
+		return []store.StreamRecord{}, nil
+	}
+	rows, err := s.pool.Query(
 		ctx,
-		`SELECT cause, revoked_delegation, path_witness, recorded_at
+		`SELECT seq, cause, revoked_delegation, path_witness, recorded_at
 		 FROM revocation
-		 WHERE revoked_delegation = $1
-		 ORDER BY seq DESC
-		 LIMIT 1`,
+		 WHERE revoked_delegation = $1 AND seq > $2
+		 ORDER BY seq
+		 LIMIT $3`,
 		revoked.String(),
+		int64(after.Seq),
+		limit,
 	)
-	var causeBytes []byte
-	var revoke string
-	var pathWitness [][]byte
-	var recordedAt time.Time
-	err := row.Scan(&causeBytes, &revoke, &pathWitness, &recordedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.RevocationRecord{}, store.ErrNotFound
-	}
 	if err != nil {
-		return store.RevocationRecord{}, fmt.Errorf("getting revocation: %w", err)
+		return nil, fmt.Errorf("listing revocations: %w", err)
 	}
-	record, err := decodeRecord(causeBytes, revoke, pathWitness, recordedAt)
-	if err != nil {
-		return store.RevocationRecord{}, fmt.Errorf("decoding revocation: %w", err)
-	}
-	return record, nil
+	return scanRecords(rows)
 }
 
 // EvictExpired deletes the rows whose revoked delegation expired before the
@@ -280,9 +274,14 @@ func (s *Store) recordsAfter(ctx context.Context, after store.Cursor) ([]store.S
 	if err != nil {
 		return nil, fmt.Errorf("querying revocations: %w", err)
 	}
-	defer rows.Close()
+	return scanRecords(rows)
+}
 
-	var page []store.StreamRecord
+// scanRecords reads every row of rows, which select seq, cause,
+// revoked_delegation, path_witness and recorded_at, and closes it.
+func scanRecords(rows pgx.Rows) ([]store.StreamRecord, error) {
+	defer rows.Close()
+	page := []store.StreamRecord{}
 	for rows.Next() {
 		var seq int64
 		var causeBytes []byte

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	jsg "github.com/alanshaw/dag-json-gen"
 	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/libforge/identity"
 	"github.com/fil-forge/swarf/internal/sse"
@@ -173,37 +172,48 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestGetAndStream(t *testing.T) {
+func TestRevocationsAndStream(t *testing.T) {
 	issuer, err := identity.New("", "")
 	require.NoError(t, err)
 	command, err := command.Parse("/test/revoke")
 	require.NoError(t, err)
 	revocation, err := invocation.Invoke(issuer, did.Undef, command, nil)
 	require.NoError(t, err)
-	encoded, err := invocation.Encode(revocation)
+	again, err := invocation.Invoke(issuer, did.Undef, command, nil, invocation.WithNonce([]byte("again")))
 	require.NoError(t, err)
-	recordedAt := time.Now().UTC().Round(0)
-	lookupValue := api.Revocation{
-		Revoke:     revocation.Link(),
-		Cause:      encoded,
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+	revoked, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), command)
+	require.NoError(t, err)
+	recordedAt := time.Now().UTC().Truncate(time.Second)
+	// The lookup answers in two pages, the first linking to the second.
+	pages := make([]bytes.Buffer, 2)
+	for i, cause := range []*invocation.Invocation{revocation, again} {
+		value := api.Revocation{Revoke: revoked.Link(), Cause: cause, Path: []*delegation.Delegation{revoked}, RecordedAt: api.Time(recordedAt)}
+		require.NoError(t, api.WriteRevocationsCBOR(&pages[i], []api.Revocation{value}))
 	}
-	var lookupPayload bytes.Buffer
-	require.NoError(t, lookupValue.MarshalDagJSON(&lookupPayload))
+	lookupPath := "/revocations/" + revoked.Link().String()
 	streamValue := api.FirehoseRevocation{
 		Revoke:     revocation.Link(),
 		Path:       []cid.Cid{revocation.Link()},
 		Cause:      revocation.Link(),
 		Authority:  issuer.DID(),
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+		RecordedAt: api.Time(recordedAt),
 	}
 	var streamPayload bytes.Buffer
 	require.NoError(t, streamValue.MarshalDagJSON(&streamPayload))
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
-		case "/revocation/" + revocation.Link().String():
-			writer.Header().Set("Content-Type", "application/vnd.ipld.dag-json")
-			_, _ = writer.Write(lookupPayload.Bytes())
+		case lookupPath:
+			if request.Header.Get("Accept") != "application/vnd.ipld.dag-cbor" {
+				http.Error(writer, "not acceptable", http.StatusNotAcceptable)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/vnd.ipld.dag-cbor")
+			if request.URL.Query().Get("after") == "" {
+				writer.Header().Set("Link", `<`+lookupPath+`?after=1&limit=1>; rel="next"`)
+				_, _ = writer.Write(pages[0].Bytes())
+				return
+			}
+			_, _ = writer.Write(pages[1].Bytes())
 		case "/revocations/after/0":
 			writer.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprintf(writer, "event: revocation\ndata: %s\n\n", streamPayload.String())
@@ -217,11 +227,14 @@ func TestGetAndStream(t *testing.T) {
 	client, err := New(issuer.DID(), *serviceURL)
 	require.NoError(t, err)
 
-	record, err := client.Get(context.Background(), revocation.Link())
-	require.NoError(t, err)
-	require.Equal(t, revocation.Link(), record.Revoke)
-	require.Equal(t, revocation.Link(), record.Cause.Link())
-	require.True(t, record.RecordedAt.Equal(recordedAt))
+	var causes []cid.Cid
+	for record, err := range client.Revocations(context.Background(), revoked.Link()) {
+		require.NoError(t, err)
+		require.Equal(t, revoked.Link(), record.Revoke)
+		require.True(t, record.RecordedAt.Time().Equal(recordedAt))
+		causes = append(causes, record.Cause.Link())
+	}
+	require.Equal(t, []cid.Cid{revocation.Link(), again.Link()}, causes)
 
 	// The stream reconnects when a connection ends, so stop after the
 	// expected record instead of draining the iterator.
@@ -585,7 +598,7 @@ func firehoseRecord(t *testing.T, recordedAt time.Time) api.FirehoseRevocation {
 		Revoke:     revocation.Link(),
 		Path:       []cid.Cid{revocation.Link()},
 		Cause:      revocation.Link(),
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+		RecordedAt: api.Time(recordedAt),
 	}
 }
 
@@ -615,7 +628,7 @@ func TestStreamLargeEvent(t *testing.T) {
 	require.NoError(t, err)
 	revocation, err := invocation.Invoke(issuer, did.Undef, cmd, nil)
 	require.NoError(t, err)
-	recordedAt := time.Now().UTC().Round(0)
+	recordedAt := time.Now().UTC().Truncate(time.Second)
 
 	// ~2000 CIDs puts the encoded event well past 64 KiB and well under 4 MiB.
 	path := make([]cid.Cid, 2000)
@@ -626,7 +639,7 @@ func TestStreamLargeEvent(t *testing.T) {
 		Revoke:     revocation.Link(),
 		Path:       path,
 		Cause:      revocation.Link(),
-		RecordedAt: jsg.DagJsonTime(recordedAt),
+		RecordedAt: api.Time(recordedAt),
 	}
 	var payload bytes.Buffer
 	require.NoError(t, value.MarshalDagJSON(&payload))
@@ -717,4 +730,99 @@ func TestStreamLargeEvent(t *testing.T) {
 		require.ErrorContains(t, got, "exceeds",
 			"the event was buffered and rejected by the decoder, not by the size bound")
 	})
+}
+
+func TestNextLink(t *testing.T) {
+	base, err := url.Parse("https://swarf.example.com/revocations/bafy?limit=2")
+	require.NoError(t, err)
+	for name, test := range map[string]struct {
+		headers []string
+		want    string
+	}{
+		"none":       {nil, ""},
+		"query only": {[]string{`<?after=7&limit=2>; rel="next"`}, "https://swarf.example.com/revocations/bafy?after=7&limit=2"},
+		"relative":   {[]string{`</revocations/bafy?after=7&limit=2>; rel="next"`}, "https://swarf.example.com/revocations/bafy?after=7&limit=2"},
+		"among others": {
+			[]string{`<https://example.com/docs>; rel="help", </revocations/bafy?after=9>; rel="prev next"`},
+			"https://swarf.example.com/revocations/bafy?after=9",
+		},
+		"not next": {[]string{`</revocations/bafy?after=1>; rel="prev"`}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := nextLink(base, test.headers)
+			require.NoError(t, err)
+			require.Equal(t, test.want, got)
+		})
+	}
+}
+
+// A page holding a record without a required field is refused as malformed,
+// rather than yielding a record that panics whoever reads the field.
+func TestRevocationsRefusesAnIncompleteRecord(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		// A DAG-CBOR array holding one empty map.
+		_, _ = writer.Write([]byte{0x81, 0xa0})
+	}))
+	defer server.Close()
+	serviceURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	client, err := New(did.Undef, *serviceURL)
+	require.NoError(t, err)
+	revoked := cid.MustParse("bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4")
+	for _, err := range client.Revocations(context.Background(), revoked) {
+		require.ErrorContains(t, err, "no revoked delegation")
+		return
+	}
+	require.Fail(t, "Revocations yielded nothing")
+}
+
+// A lookup redirected elsewhere takes its next page from where it was
+// redirected to, since a relative link resolves against the final URL.
+func TestRevocationsFollowsLinksFromTheRedirectedURL(t *testing.T) {
+	issuer, err := ed25519.GenerateIssuer()
+	require.NoError(t, err)
+	cmd, err := command.Parse("/ucan/revoke")
+	require.NoError(t, err)
+	revoked, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), cmd)
+	require.NoError(t, err)
+	pages := make([]bytes.Buffer, 2)
+	for i := range pages {
+		cause, err := invocation.Invoke(issuer, did.Undef, cmd, nil)
+		require.NoError(t, err)
+		value := api.Revocation{Revoke: revoked.Link(), Cause: cause, Path: []*delegation.Delegation{revoked}, RecordedAt: api.Time(time.Now())}
+		require.NoError(t, api.WriteRevocationsCBOR(&pages[i], []api.Revocation{value}))
+	}
+	var mu sync.Mutex
+	var requested []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mu.Lock()
+		requested = append(requested, request.URL.RequestURI())
+		mu.Unlock()
+		// The old location redirects and keeps no query, so a page link
+		// resolved against it would only ever reach the first page.
+		if strings.HasPrefix(request.URL.Path, "/old/") {
+			http.Redirect(writer, request, "/new/"+strings.TrimPrefix(request.URL.Path, "/old/"), http.StatusMovedPermanently)
+			return
+		}
+		if request.URL.Query().Get("after") == "" {
+			writer.Header().Set("Link", `<?after=1>; rel="next"`)
+			_, _ = writer.Write(pages[0].Bytes())
+			return
+		}
+		_, _ = writer.Write(pages[1].Bytes())
+	}))
+	defer server.Close()
+	serviceURL, err := url.Parse(server.URL + "/old")
+	require.NoError(t, err)
+	client, err := New(did.Undef, *serviceURL)
+	require.NoError(t, err)
+
+	var listed int
+	for _, err := range client.Revocations(context.Background(), revoked.Link()) {
+		require.NoError(t, err)
+		listed++
+	}
+	require.Equal(t, 2, listed)
+	path := "/revocations/" + revoked.Link().String()
+	require.Equal(t, []string{"/old" + path, "/new" + path, "/new" + path + "?after=1"}, requested)
 }

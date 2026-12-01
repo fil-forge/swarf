@@ -35,14 +35,13 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestPostgresRevocationStoreGet(t *testing.T) {
+func TestPostgresRevocationStoreList(t *testing.T) {
 	s, _ := newTestStore(t)
 	revocation, path := revocationPath(t)
 
 	add(t, s, revocation, path)
 
-	record, err := s.Get(context.Background(), path[len(path)-1].Link())
-	require.NoError(t, err)
+	record := only(t, s, path[len(path)-1].Link())
 	require.Equal(t, path[len(path)-1].Link(), record.Revoke)
 	require.Equal(t, revocation.Link(), record.Cause.Link())
 	require.Len(t, record.Path, len(path))
@@ -50,9 +49,9 @@ func TestPostgresRevocationStoreGet(t *testing.T) {
 	require.False(t, record.RecordedAt.IsZero())
 }
 
-// A delegation revoked more than once gets the record stored last, in commit
-// order, even when an earlier one has a later recorded_at.
-func TestPostgresRevocationStoreGetReturnsTheLastStored(t *testing.T) {
+// A delegation revoked more than once has a record for each revocation, listed
+// in commit order even when an earlier one has a later recorded_at.
+func TestPostgresRevocationStoreListsEveryRevocationInCommitOrder(t *testing.T) {
 	s, pool := newTestStore(t)
 	firstRevocation, path := revocationPath(t)
 	secondRevocation, _ := revocationPath(t)
@@ -60,17 +59,54 @@ func TestPostgresRevocationStoreGetReturnsTheLastStored(t *testing.T) {
 	insertAt(t, pool, firstRevocation, path, recordedAt)
 	insertAt(t, pool, secondRevocation, path, recordedAt.Add(-time.Hour))
 
-	record, err := s.Get(context.Background(), path[len(path)-1].Link())
-	require.NoError(t, err)
-	require.Equal(t, secondRevocation.Link(), record.Cause.Link())
+	records := listAll(t, s, path[len(path)-1].Link())
+	require.Len(t, records, 2)
+	require.Equal(t, firstRevocation.Link(), records[0].Cause.Link())
+	require.Equal(t, secondRevocation.Link(), records[1].Cause.Link())
+	require.Less(t, records[0].Cursor.Seq, records[1].Cursor.Seq)
 }
 
-func TestPostgresRevocationStoreGetNotFound(t *testing.T) {
+func TestPostgresRevocationStoreListPages(t *testing.T) {
+	s, _ := newTestStore(t)
+	revoked := revocationWithPathLength(t, 2)
+	batch := []store.Revocation{revoked}
+	for range 4 {
+		again := revocationWithPathLength(t, 1)
+		batch = append(batch, store.Revocation{Cause: again.Cause, Path: revoked.Path})
+	}
+	// Another delegation's revocation, between them in the stream, is not
+	// listed.
+	other := revocationWithPathLength(t, 1)
+	require.NoError(t, s.AddBatch(context.Background(), batch[:2]))
+	require.NoError(t, s.AddBatch(context.Background(), []store.Revocation{other}))
+	require.NoError(t, s.AddBatch(context.Background(), batch[2:]))
+
+	var listed []cid.Cid
+	var after store.Cursor
+	for {
+		page, err := s.List(context.Background(), revokedLink(revoked), after, 2)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(page), 2)
+		if len(page) == 0 {
+			break
+		}
+		for _, record := range page {
+			listed = append(listed, record.Cause.Link())
+		}
+		after = page[len(page)-1].Cursor
+	}
+	var expected []cid.Cid
+	for _, revocation := range batch {
+		expected = append(expected, revocation.Cause.Link())
+	}
+	require.Equal(t, expected, listed)
+}
+
+func TestPostgresRevocationStoreListEmpty(t *testing.T) {
 	s, _ := newTestStore(t)
 	_, path := revocationPath(t)
 
-	_, err := s.Get(context.Background(), path[0].Link())
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.Empty(t, listAll(t, s, path[0].Link()))
 }
 
 func TestPostgresRevocationStoreStream(t *testing.T) {
@@ -393,13 +429,11 @@ func TestPostgresRevocationStoreAddBatch(t *testing.T) {
 	}
 	require.NoError(t, s.AddBatch(context.Background(), batch))
 
-	first, err := s.Get(context.Background(), revokedLink(batch[0]))
-	require.NoError(t, err)
+	first := only(t, s, revokedLink(batch[0]))
 
 	for i, revocation := range batch {
 		t.Run(fmt.Sprintf("stores revocation %d with its own path and the shared timestamp", i), func(t *testing.T) {
-			record, err := s.Get(context.Background(), revokedLink(revocation))
-			require.NoError(t, err)
+			record := only(t, s, revokedLink(revocation))
 			require.Equal(t, storedRevocation{
 				Revoke:     revokedLink(revocation),
 				Cause:      revocation.Cause.Link(),
@@ -448,8 +482,8 @@ func TestPostgresRevocationStoreAddBatchDuplicates(t *testing.T) {
 	// A revocation repeated within the batch, and one already stored, are
 	// each stored once.
 	require.NoError(t, s.AddBatch(context.Background(), []store.Revocation{stored, repeated, repeated}))
-	_, err := s.Get(context.Background(), revokedLink(repeated))
-	require.NoError(t, err)
+	only(t, s, revokedLink(stored))
+	only(t, s, revokedLink(repeated))
 }
 
 func TestPostgresRevocationStoreAddBatchRejectsInvalidPath(t *testing.T) {
@@ -880,11 +914,9 @@ func TestPostgresRevocationStoreEvictExpired(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, evicted)
 
-	_, err = s.Get(ctx, expired.Path[0].Link())
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.Empty(t, listAll(t, s, expired.Path[0].Link()))
 	for _, kept := range [][]ucan.Delegation{live.Path, forever.Path, oldPath} {
-		_, err = s.Get(ctx, kept[0].Link())
-		require.NoError(t, err)
+		only(t, s, kept[0].Link())
 	}
 
 	evicted, err = s.EvictExpired(ctx, now)
@@ -908,10 +940,8 @@ func TestPostgresRevocationStoreEvictExpiredKeepsTheHead(t *testing.T) {
 	evicted, err := s.EvictExpired(ctx, now)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, evicted)
-	_, err = s.Get(ctx, first.Path[0].Link())
-	require.ErrorIs(t, err, store.ErrNotFound)
-	_, err = s.Get(ctx, last.Path[0].Link())
-	require.NoError(t, err, "the row at the head is kept")
+	require.Empty(t, listAll(t, s, first.Path[0].Link()))
+	require.Len(t, listAll(t, s, last.Path[0].Link()), 1, "the row at the head is kept")
 	after, err := s.Head(ctx)
 	require.NoError(t, err)
 	require.Equal(t, head, after)
@@ -957,6 +987,40 @@ func TestPostgresRevocationStoreKeepsAFarFutureExpiry(t *testing.T) {
 	evicted, err := s.EvictExpired(ctx, time.Now().AddDate(1000, 0, 0))
 	require.NoError(t, err)
 	require.EqualValues(t, 1, evicted, "only the revocation that expires in an hour goes")
-	_, err = s.Get(ctx, never.Path[0].Link())
+	only(t, s, never.Path[0].Link())
+}
+
+// listAll returns every record of revocations of revoked.
+func listAll(t *testing.T, s store.RevocationStore, revoked cid.Cid) []store.StreamRecord {
+	t.Helper()
+	records, err := s.List(context.Background(), revoked, store.Cursor{}, 1000)
 	require.NoError(t, err)
+	require.NotNil(t, records)
+	return records
+}
+
+// only returns the one record of a revocation of revoked.
+func only(t *testing.T, s store.RevocationStore, revoked cid.Cid) store.RevocationRecord {
+	t.Helper()
+	records := listAll(t, s, revoked)
+	require.Len(t, records, 1)
+	return records[0].RevocationRecord
+}
+
+// The migration that indexes revocations by delegation and seq, built
+// concurrently, leaves that index valid and the narrower one it replaces
+// gone.
+func TestPostgresMigrationsIndexRevocationsByDelegation(t *testing.T) {
+	_, pool := newTestStore(t)
+	var valid bool
+	err := pool.QueryRow(context.Background(),
+		`SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		 WHERE c.relname = 'revocation_revoked_delegation_seq_idx'`).Scan(&valid)
+	require.NoError(t, err)
+	require.True(t, valid)
+	var replaced int
+	err = pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM pg_class WHERE relname = 'revocation_revoked_delegation_idx'`).Scan(&replaced)
+	require.NoError(t, err)
+	require.Zero(t, replaced)
 }

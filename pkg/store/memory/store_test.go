@@ -14,17 +14,17 @@ import (
 	"github.com/fil-forge/ucantone/ucan/command"
 	"github.com/fil-forge/ucantone/ucan/delegation"
 	"github.com/fil-forge/ucantone/ucan/invocation"
+	"github.com/ipfs/go-cid"
 	"github.com/stretchr/testify/require"
 )
 
-func TestMemoryRevocationStoreGet(t *testing.T) {
+func TestMemoryRevocationStoreList(t *testing.T) {
 	store := memory.New()
 	revocation, path := revocationPath(t)
 
 	add(t, store, revocation, path)
 
-	record, err := store.Get(context.Background(), path[len(path)-1].Link())
-	require.NoError(t, err)
+	record := only(t, store, path[len(path)-1].Link())
 	require.Equal(t, path[len(path)-1].Link(), record.Revoke)
 	require.Equal(t, revocation.Link(), record.Cause.Link())
 	require.Len(t, record.Path, len(path))
@@ -32,17 +32,48 @@ func TestMemoryRevocationStoreGet(t *testing.T) {
 	require.False(t, record.RecordedAt.IsZero())
 
 	record.Path[0] = nil
-	again, err := store.Get(context.Background(), path[len(path)-1].Link())
-	require.NoError(t, err)
+	again := only(t, store, path[len(path)-1].Link())
 	require.NotNil(t, again.Path[0])
 }
 
-func TestMemoryRevocationStoreGetNotFound(t *testing.T) {
+func TestMemoryRevocationStoreListEmpty(t *testing.T) {
 	s := memory.New()
 	_, path := revocationPath(t)
 
-	_, err := s.Get(context.Background(), path[0].Link())
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.Empty(t, listAll(t, s, path[0].Link()))
+}
+
+// A delegation revoked by several invocations has a record for each, listed
+// in the order they were stored, a page at a time.
+func TestMemoryRevocationStoreListsEveryRevocation(t *testing.T) {
+	s := memory.New()
+	firstRevocation, path := revocationPath(t)
+	add(t, s, firstRevocation, path)
+	otherRevocation, otherPath := revocationPath(t)
+	add(t, s, otherRevocation, otherPath)
+	var expected []cid.Cid
+	expected = append(expected, firstRevocation.Link())
+	for range 3 {
+		again, _ := revocationPath(t)
+		add(t, s, again, path)
+		expected = append(expected, again.Link())
+	}
+
+	var listed []cid.Cid
+	var after store.Cursor
+	for {
+		page, err := s.List(context.Background(), path[0].Link(), after, 2)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(page), 2)
+		if len(page) == 0 {
+			break
+		}
+		for _, record := range page {
+			listed = append(listed, record.Cause.Link())
+		}
+		after = page[len(page)-1].Cursor
+	}
+	require.Equal(t, expected, listed)
 }
 
 func TestMemoryRevocationStoreStream(t *testing.T) {
@@ -194,13 +225,11 @@ func TestMemoryRevocationStoreAddBatch(t *testing.T) {
 	batch := revocationBatch(t, 5)
 	require.NoError(t, s.AddBatch(context.Background(), batch))
 
-	first, err := s.Get(context.Background(), batch[0].Path[0].Link())
-	require.NoError(t, err)
+	first := only(t, s, batch[0].Path[0].Link())
 
 	t.Run("records share one timestamp", func(t *testing.T) {
 		for _, revocation := range batch {
-			record, err := s.Get(context.Background(), revocation.Path[0].Link())
-			require.NoError(t, err)
+			record := only(t, s, revocation.Path[0].Link())
 			require.Equal(t, first.RecordedAt, record.RecordedAt)
 		}
 	})
@@ -232,12 +261,10 @@ func TestMemoryRevocationStoreAddBatchKeepsStoredRecord(t *testing.T) {
 	s := memory.New()
 	batch := revocationBatch(t, 1)
 	require.NoError(t, s.AddBatch(context.Background(), batch))
-	first, err := s.Get(context.Background(), batch[0].Path[0].Link())
-	require.NoError(t, err)
+	first := only(t, s, batch[0].Path[0].Link())
 
 	require.NoError(t, s.AddBatch(context.Background(), batch))
-	retried, err := s.Get(context.Background(), batch[0].Path[0].Link())
-	require.NoError(t, err)
+	retried := only(t, s, batch[0].Path[0].Link())
 	require.Equal(t, first.RecordedAt, retried.RecordedAt)
 }
 
@@ -266,8 +293,7 @@ func TestMemoryRevocationStoreAddBatchRejectsInvalidPath(t *testing.T) {
 	batch[1].Path = nil
 	require.ErrorContains(t, s.AddBatch(context.Background(), batch), "batch index 1")
 
-	_, err := s.Get(context.Background(), batch[0].Path[0].Link())
-	require.ErrorIs(t, err, store.ErrNotFound, "a rejected batch stores nothing")
+	require.Empty(t, listAll(t, s, batch[0].Path[0].Link()), "a rejected batch stores nothing")
 }
 
 func add(t *testing.T, s store.RevocationStore, revocation ucan.Invocation, path []ucan.Delegation) {
@@ -331,11 +357,9 @@ func TestMemoryRevocationStoreEvictExpired(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, evicted)
 
-	_, err = s.Get(ctx, expired.Path[0].Link())
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.Empty(t, listAll(t, s, expired.Path[0].Link()))
 	for _, kept := range []store.Revocation{live, forever} {
-		_, err = s.Get(ctx, kept.Path[0].Link())
-		require.NoError(t, err)
+		only(t, s, kept.Path[0].Link())
 	}
 	after, err := s.Head(ctx)
 	require.NoError(t, err)
@@ -359,4 +383,21 @@ func revocationExpiring(t *testing.T, option delegation.Option) store.Revocation
 	cause, err := invocation.Invoke(issuer, did.Undef, cmd, nil)
 	require.NoError(t, err)
 	return store.Revocation{Cause: cause, Path: []ucan.Delegation{revoked}}
+}
+
+// listAll returns every record of revocations of revoked.
+func listAll(t *testing.T, s store.RevocationStore, revoked cid.Cid) []store.StreamRecord {
+	t.Helper()
+	records, err := s.List(context.Background(), revoked, store.Cursor{}, 1000)
+	require.NoError(t, err)
+	require.NotNil(t, records)
+	return records
+}
+
+// only returns the one record of a revocation of revoked.
+func only(t *testing.T, s store.RevocationStore, revoked cid.Cid) store.RevocationRecord {
+	t.Helper()
+	records := listAll(t, s, revoked)
+	require.Len(t, records, 1)
+	return records[0].RevocationRecord
 }

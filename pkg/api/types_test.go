@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	jsg "github.com/alanshaw/dag-json-gen"
 	"github.com/fil-forge/ucantone/did"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
@@ -23,7 +22,7 @@ func TestFirehoseRevocationAuthority(t *testing.T) {
 	recordedAt := time.Date(2026, 7, 17, 9, 0, 0, 0, time.UTC)
 
 	t.Run("round trips, with the fields after it intact", func(t *testing.T) {
-		in := api.FirehoseRevocation{Revoke: link, Path: []cid.Cid{link}, Cause: link, Authority: issuer, RecordedAt: jsg.DagJsonTime(recordedAt)}
+		in := api.FirehoseRevocation{Revoke: link, Path: []cid.Cid{link}, Cause: link, Authority: issuer, RecordedAt: api.Time(recordedAt)}
 		var data bytes.Buffer
 		require.NoError(t, in.MarshalDagJSON(&data))
 		var out api.FirehoseRevocation
@@ -35,7 +34,7 @@ func TestFirehoseRevocationAuthority(t *testing.T) {
 	// A record from before the field existed, or one naming no authority,
 	// still decodes, so a reader can decide what an unknown authority means.
 	var encoded bytes.Buffer
-	none := api.FirehoseRevocation{Revoke: link, Path: []cid.Cid{link}, Cause: link, RecordedAt: jsg.DagJsonTime(recordedAt)}
+	none := api.FirehoseRevocation{Revoke: link, Path: []cid.Cid{link}, Cause: link, RecordedAt: api.Time(recordedAt)}
 	require.NoError(t, none.MarshalDagJSON(&encoded))
 	withNull := encoded.String()
 	require.Contains(t, withNull, `"authority":null,`)
@@ -51,4 +50,23 @@ func TestFirehoseRevocationAuthority(t *testing.T) {
 			require.True(t, out.RecordedAt.Time().Equal(recordedAt))
 		})
 	}
+}
+
+// recorded_at is whole seconds since the Unix epoch, as UCAN's own times are,
+// in both encodings; a fraction of a second is dropped.
+func TestTimeIsWholeSeconds(t *testing.T) {
+	at := time.Date(2026, 7, 17, 9, 0, 0, 999_999_999, time.UTC)
+
+	var data bytes.Buffer
+	require.NoError(t, api.Time(at).MarshalDagJSON(&data))
+	require.Equal(t, "1784278800", data.String())
+	var fromJSON api.Time
+	require.NoError(t, fromJSON.UnmarshalDagJSON(&data))
+	require.Equal(t, at.Truncate(time.Second), fromJSON.Time())
+
+	data.Reset()
+	require.NoError(t, api.Time(at).MarshalCBOR(&data))
+	var fromCBOR api.Time
+	require.NoError(t, fromCBOR.UnmarshalCBOR(&data))
+	require.Equal(t, at.Truncate(time.Second), fromCBOR.Time())
 }

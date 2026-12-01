@@ -102,7 +102,7 @@ func TestFirehoseRouteStreamsRecords(t *testing.T) {
 	require.NoError(t, err)
 	witness, err := delegation.Delegate(id, did.Undef, id.DID(), command)
 	require.NoError(t, err)
-	recordedAt := time.Now().UTC().Round(0)
+	recordedAt := time.Now().UTC().Truncate(time.Second)
 	source := &firehoseTestStore{
 		record: store.RevocationRecord{Revoke: witness.Link(), Cause: revocation, Path: []ucan.Delegation{witness}, RecordedAt: recordedAt},
 		cursor: store.Cursor{Seq: 42},
@@ -169,7 +169,8 @@ func TestFirehoseHeadRoute(t *testing.T) {
 }
 
 // Resuming from a time is how revocations get missed, so there is no route
-// that streams from one.
+// that streams from one. Such a path names no delegation either, so the
+// lookup that shares the prefix refuses it.
 func TestFirehoseHasNoTimeQuery(t *testing.T) {
 	id, err := identity.New("", "")
 	require.NoError(t, err)
@@ -177,7 +178,8 @@ func TestFirehoseHasNoTimeQuery(t *testing.T) {
 	for _, path := range []string{"/revocations/0", "/revocations/2026-07-17T09:00:00Z"} {
 		response := httptest.NewRecorder()
 		e.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
-		require.Equal(t, http.StatusNotFound, response.Code, path)
+		require.Equal(t, http.StatusBadRequest, response.Code, path)
+		require.NotEqual(t, "text/event-stream", response.Header().Get(echo.HeaderContentType), path)
 	}
 }
 
@@ -469,26 +471,6 @@ func observeRequests(e *echo.Echo) func() middleware.RequestLoggerValues {
 	return func() middleware.RequestLoggerValues { return values }
 }
 
-func TestRevocationRouteReturnsDAGJSON(t *testing.T) {
-	id, err := identity.New("", "")
-	require.NoError(t, err)
-	command, err := command.Parse("/test/revoke")
-	require.NoError(t, err)
-	revocation, err := invocation.Invoke(id, did.Undef, command, nil)
-	require.NoError(t, err)
-	source := &firehoseTestStore{record: store.RevocationRecord{Revoke: revocation.Link(), Cause: revocation}}
-	e := newEchoServer(id, server.NewHTTP(id), source)
-	request := httptest.NewRequest(http.MethodGet, "/revocation/"+revocation.Link().String(), nil)
-	response := httptest.NewRecorder()
-	e.ServeHTTP(response, request)
-
-	require.Equal(t, http.StatusOK, response.Code)
-	require.Equal(t, "application/vnd.ipld.dag-json", response.Header().Get(echo.HeaderContentType))
-	require.Equal(t, "public, max-age=31536000, immutable", response.Header().Get(echo.HeaderCacheControl))
-	require.Contains(t, response.Body.String(), `"revoke"`)
-	require.Contains(t, response.Body.String(), `"cause"`)
-}
-
 func TestRevokeRoute(t *testing.T) {
 	service, err := identity.New("", "")
 	require.NoError(t, err)
@@ -527,8 +509,7 @@ func TestRevokeRoute(t *testing.T) {
 
 	// bob issued target, so bob may revoke it directly without a witness path.
 	require.NoError(t, publish(bob, target.Link(), nil, target))
-	record, err := revocations.Get(t.Context(), target.Link())
-	require.NoError(t, err)
+	record := only(t, revocations, target.Link())
 	require.Len(t, record.Path, 1)
 	require.Equal(t, target.Link(), record.Path[0].Link())
 
@@ -563,8 +544,7 @@ func TestRevokeRoute(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ucancmd.Revoke.Unpack(response.Receipt())
 	require.ErrorContains(t, err, "delegated revocation is not supported")
-	_, err = revocations.Get(t.Context(), other.Link())
-	require.ErrorIs(t, err, store.ErrNotFound)
+	require.Empty(t, listAll(t, revocations, other.Link()))
 }
 
 func TestRevokeRouteBatch(t *testing.T) {
@@ -871,8 +851,8 @@ func (s *firehoseTestStore) AddBatch(context.Context, []store.Revocation) error 
 	return nil
 }
 
-func (s *firehoseTestStore) Get(context.Context, cid.Cid) (store.RevocationRecord, error) {
-	return s.record, nil
+func (s *firehoseTestStore) List(context.Context, cid.Cid, store.Cursor, int) ([]store.StreamRecord, error) {
+	return []store.StreamRecord{{RevocationRecord: s.record, Cursor: s.cursor}}, nil
 }
 
 func (s *firehoseTestStore) EvictExpired(context.Context, time.Time) (int64, error) {

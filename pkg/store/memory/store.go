@@ -15,7 +15,9 @@ import (
 
 // Store stores revocation records in process memory.
 type Store struct {
-	mu             sync.RWMutex
+	mu sync.RWMutex
+	// records holds each record under the CID of its revocation invocation,
+	// so a delegation revoked by several invocations has a record for each.
 	records        map[cid.Cid]memoryRecord
 	subscribers    map[uint64]chan struct{}
 	nextSeq        uint64
@@ -66,13 +68,14 @@ func (s *Store) AddBatch(ctx context.Context, revocations []store.Revocation) er
 	}
 	for _, revocation := range revocations {
 		revoked := revocation.Path[len(revocation.Path)-1].Link()
-		// A repeat of the stored revocation keeps its first record, as the
+		cause := revocation.Cause.Link()
+		// A repeat of a stored revocation keeps its first record, as the
 		// Postgres store does, so a retry is not streamed again.
-		if existing, ok := s.records[revoked]; ok && existing.record.Cause.Link() == revocation.Cause.Link() {
+		if _, ok := s.records[cause]; ok {
 			continue
 		}
 		s.nextSeq++
-		s.records[revoked] = memoryRecord{
+		s.records[cause] = memoryRecord{
 			record: store.RevocationRecord{
 				Revoke:     revoked,
 				Cause:      revocation.Cause,
@@ -91,20 +94,31 @@ func (s *Store) AddBatch(ctx context.Context, revocations []store.Revocation) er
 	return nil
 }
 
-// Get retrieves the revocation record for delegation.
-func (s *Store) Get(ctx context.Context, delegation cid.Cid) (store.RevocationRecord, error) {
+// List returns up to limit of the records of revocations of revoked after
+// the after cursor, in cursor order.
+func (s *Store) List(ctx context.Context, revoked cid.Cid, after store.Cursor, limit int) ([]store.StreamRecord, error) {
 	if err := ctx.Err(); err != nil {
-		return store.RevocationRecord{}, err
+		return nil, err
 	}
-
 	s.mu.RLock()
-	entry, ok := s.records[delegation]
-	s.mu.RUnlock()
-	if !ok {
-		return store.RevocationRecord{}, store.ErrNotFound
+	var entries []memoryRecord
+	for _, entry := range s.records {
+		if entry.record.Revoke == revoked && entry.cursor().Compare(after) > 0 {
+			entries = append(entries, entry)
+		}
 	}
-
-	return copyRecord(entry.record), nil
+	s.mu.RUnlock()
+	slices.SortFunc(entries, func(a, b memoryRecord) int {
+		return a.cursor().Compare(b.cursor())
+	})
+	records := make([]store.StreamRecord, 0, min(len(entries), max(limit, 0)))
+	for _, entry := range entries {
+		if len(records) == limit {
+			break
+		}
+		records = append(records, store.StreamRecord{RevocationRecord: copyRecord(entry.record), Cursor: entry.cursor()})
+	}
+	return records, nil
 }
 
 // Head returns the cursor of the last record added, or the zero cursor when
@@ -184,9 +198,9 @@ func (s *Store) EvictExpired(ctx context.Context, before time.Time) (int64, erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var evicted int64
-	for revoked, entry := range s.records {
+	for cause, entry := range s.records {
 		if exp := store.Expiration(entry.record.Path); exp != nil && exp.Before(before) {
-			delete(s.records, revoked)
+			delete(s.records, cause)
 			evicted++
 		}
 	}
