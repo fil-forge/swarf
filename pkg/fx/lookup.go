@@ -71,7 +71,10 @@ func listRevocationsHandler(revocations store.RevocationStore) echo.HandlerFunc 
 		if more {
 			records = records[:limit]
 			next := records[len(records)-1].Cursor
-			header.Set("Link", fmt.Sprintf(`<%s?after=%s&limit=%d>; rel="next"`, c.Request().URL.EscapedPath(), next, limit))
+			// The link is only a query, which resolves against the URL the
+			// client requested, so it stays right behind a proxy that serves
+			// Swarf under a path prefix and strips it before forwarding.
+			header.Set("Link", fmt.Sprintf(`<?after=%s&limit=%d>; rel="next"`, next, limit))
 		}
 		etag := listETag(records, after, more, mediaType)
 		header.Set(echo.HeaderCacheControl, "no-cache")

@@ -739,8 +739,9 @@ func TestNextLink(t *testing.T) {
 		headers []string
 		want    string
 	}{
-		"none":     {nil, ""},
-		"relative": {[]string{`</revocations/bafy?after=7&limit=2>; rel="next"`}, "https://swarf.example.com/revocations/bafy?after=7&limit=2"},
+		"none":       {nil, ""},
+		"query only": {[]string{`<?after=7&limit=2>; rel="next"`}, "https://swarf.example.com/revocations/bafy?after=7&limit=2"},
+		"relative":   {[]string{`</revocations/bafy?after=7&limit=2>; rel="next"`}, "https://swarf.example.com/revocations/bafy?after=7&limit=2"},
 		"among others": {
 			[]string{`<https://example.com/docs>; rel="help", </revocations/bafy?after=9>; rel="prev next"`},
 			"https://swarf.example.com/revocations/bafy?after=9",

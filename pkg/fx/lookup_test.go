@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	ucancmd "github.com/fil-forge/libforge/commands/ucan"
 	"github.com/fil-forge/libforge/identity"
 	"github.com/fil-forge/swarf/pkg/api"
+	swarfclient "github.com/fil-forge/swarf/pkg/client"
 	"github.com/fil-forge/swarf/pkg/store"
 	"github.com/fil-forge/swarf/pkg/store/memory"
+	"github.com/fil-forge/ucantone/did"
 	"github.com/fil-forge/ucantone/multikey/ed25519"
 	"github.com/fil-forge/ucantone/server"
 	"github.com/fil-forge/ucantone/ucan"
@@ -142,9 +145,9 @@ func TestListRevocationsPages(t *testing.T) {
 	require.True(t, ok, "Link: %s", link)
 	require.Equal(t, `rel="next"`, rel)
 	// The other delegation's revocation, at cursor 2, is skipped.
-	require.Equal(t, "<"+f.path()+"?after=3&limit=2", target)
+	require.Equal(t, "<?after=3&limit=2", target)
 
-	second := f.get(t, strings.TrimPrefix(target, "<"), nil)
+	second := f.get(t, f.path()+strings.TrimPrefix(target, "<"), nil)
 	require.Equal(t, http.StatusOK, second.Code)
 	page, err = api.ReadRevocationsDagJSON(second.Body)
 	require.NoError(t, err)
@@ -276,4 +279,28 @@ func only(t *testing.T, s store.RevocationStore, revoked cid.Cid) store.Revocati
 	records := listAll(t, s, revoked)
 	require.Len(t, records, 1)
 	return records[0].RevocationRecord
+}
+
+// A client whose service URL has a path, served by a proxy that strips it,
+// follows every page: the next-page link resolves against the URL the client
+// requested, not the path Swarf saw.
+func TestListRevocationsPagesBehindAPathPrefix(t *testing.T) {
+	f := newLookupFixture(t, listPageSize+1)
+	proxy := httptest.NewServer(http.StripPrefix("/swarf", f.e))
+	defer proxy.Close()
+	serviceURL, err := url.Parse(proxy.URL + "/swarf")
+	require.NoError(t, err)
+	client, err := swarfclient.New(did.Undef, *serviceURL)
+	require.NoError(t, err)
+
+	var listed []cid.Cid
+	for revocation, err := range client.Revocations(t.Context(), f.revoked.Link()) {
+		require.NoError(t, err)
+		listed = append(listed, revocation.Cause.Link())
+	}
+	var expected []cid.Cid
+	for _, cause := range f.causes {
+		expected = append(expected, cause.Link())
+	}
+	require.Equal(t, expected, listed)
 }
