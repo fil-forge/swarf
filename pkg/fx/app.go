@@ -397,7 +397,11 @@ func newEchoServer(id identity.Identity, ucanServer *server.HTTPServer, revocati
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		AllowOrigins: []string{"*"},
 		AllowMethods: []string{echo.GET, echo.POST, echo.OPTIONS},
-		MaxAge:       86400,
+		// A browser hides every response header outside the CORS safelist
+		// unless it is exposed. A revocation list names its next page only
+		// in Link, and ETag lets a client revalidate a page it holds.
+		ExposeHeaders: []string{"Link", "ETag"},
+		MaxAge:        86400,
 	}))
 	e.GET("/", serverInfoHandler(id))
 	e.GET("/health", healthHandler)

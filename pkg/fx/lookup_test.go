@@ -152,6 +152,21 @@ func TestListRevocationsPages(t *testing.T) {
 	require.Empty(t, second.Header().Get("Link"))
 }
 
+// A browser client on another origin can read the headers that name the next
+// page and the tag to revalidate with.
+func TestListRevocationsExposesPagingHeadersToBrowsers(t *testing.T) {
+	f := newLookupFixture(t, 2)
+	response := f.get(t, f.path()+"?limit=1", http.Header{"Origin": {"https://app.example.com"}})
+	require.Equal(t, http.StatusOK, response.Code)
+	require.NotEmpty(t, response.Header().Get("Link"))
+	exposed := strings.Split(response.Header().Get(echo.HeaderAccessControlExposeHeaders), ",")
+	for i := range exposed {
+		exposed[i] = strings.TrimSpace(exposed[i])
+	}
+	require.Contains(t, exposed, "Link")
+	require.Contains(t, exposed, "ETag")
+}
+
 func TestListRevocationsCapsTheLimit(t *testing.T) {
 	f := newLookupFixture(t, listPageSize+1)
 	response := f.get(t, f.path()+"?limit=1000", nil)
