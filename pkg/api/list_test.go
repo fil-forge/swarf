@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,4 +72,15 @@ func TestRevocationListRoundTrips(t *testing.T) {
 			require.Empty(t, none)
 		})
 	}
+}
+
+// A record missing a field every revocation has is refused when the list is
+// read, in either encoding.
+func TestRevocationListRefusesIncompleteRecords(t *testing.T) {
+	_, err := api.ReadRevocationsDagJSON(strings.NewReader(`[{}]`))
+	require.ErrorContains(t, err, "no revoked delegation")
+	_, err = api.ReadRevocationsDagJSON(strings.NewReader(`[{"revoke":{"/":"bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4"},"cause":null,"path":[],"proof":[],"recorded_at":0}]`))
+	require.ErrorContains(t, err, "no revocation invocation")
+	_, err = api.ReadRevocationsCBOR(bytes.NewReader([]byte{0x81, 0xa0}))
+	require.ErrorContains(t, err, "no revoked delegation")
 }

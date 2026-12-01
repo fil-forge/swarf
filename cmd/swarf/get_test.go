@@ -12,22 +12,25 @@ import (
 	"github.com/fil-forge/ucantone/did"
 	"github.com/fil-forge/ucantone/multikey/ed25519"
 	"github.com/fil-forge/ucantone/ucan/command"
+	"github.com/fil-forge/ucantone/ucan/delegation"
 	"github.com/fil-forge/ucantone/ucan/invocation"
 	"github.com/ipfs/go-cid"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGetCommand(t *testing.T) {
-	revoke := mustCID(t)
 	issuer, err := ed25519.GenerateIssuer()
 	require.NoError(t, err)
 	cmd, err := command.Parse("/ucan/revoke")
 	require.NoError(t, err)
+	revoked, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), cmd)
+	require.NoError(t, err)
+	revoke := revoked.Link()
 	var pages [2]bytes.Buffer
 	for i := range pages {
 		cause, err := invocation.Invoke(issuer, did.Undef, cmd, nil)
 		require.NoError(t, err)
-		value := api.Revocation{Revoke: revoke, Cause: cause, RecordedAt: api.Time(time.Now())}
+		value := api.Revocation{Revoke: revoke, Cause: cause, Path: []*delegation.Delegation{revoked}, RecordedAt: api.Time(time.Now())}
 		require.NoError(t, api.WriteRevocationsCBOR(&pages[i], []api.Revocation{value}))
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

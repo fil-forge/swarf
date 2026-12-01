@@ -62,6 +62,9 @@ func ReadRevocationsDagJSON(r io.Reader) (revocations []Revocation, err error) {
 		if err := revocation.UnmarshalDagJSON(jr); err != nil {
 			return nil, fmt.Errorf("decoding revocation %d: %w", len(revocations), err)
 		}
+		if err := revocation.Validate(); err != nil {
+			return nil, fmt.Errorf("revocation %d: %w", len(revocations), err)
+		}
 		revocations = append(revocations, revocation)
 		closed, err := jr.ReadArrayCloseOrComma()
 		if err != nil {
@@ -105,6 +108,40 @@ func ReadRevocationsCBOR(r io.Reader) ([]Revocation, error) {
 		if err := revocations[i].UnmarshalCBOR(cr); err != nil {
 			return nil, fmt.Errorf("decoding revocation %d: %w", i, err)
 		}
+		if err := revocations[i].Validate(); err != nil {
+			return nil, fmt.Errorf("revocation %d: %w", i, err)
+		}
 	}
 	return revocations, nil
+}
+
+// Validate reports an error if r lacks a field every revocation has: the
+// revoked delegation's CID, the revocation invocation, and a path witness
+// ending with the revoked delegation. A field left out of the encoding, or
+// null, decodes to its zero value, which these checks catch before anything
+// reads it.
+func (r Revocation) Validate() error {
+	if !r.Revoke.Defined() {
+		return errors.New("no revoked delegation")
+	}
+	if r.Cause == nil {
+		return errors.New("no revocation invocation")
+	}
+	if len(r.Path) == 0 {
+		return errors.New("no path witness")
+	}
+	for i, witness := range r.Path {
+		if witness == nil {
+			return fmt.Errorf("no delegation at path index %d", i)
+		}
+	}
+	if r.Path[len(r.Path)-1].Link() != r.Revoke {
+		return errors.New("path witness does not end with the revoked delegation")
+	}
+	for i, proof := range r.Proof {
+		if proof == nil {
+			return fmt.Errorf("no delegation at proof index %d", i)
+		}
+	}
+	return nil
 }

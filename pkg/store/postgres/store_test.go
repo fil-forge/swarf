@@ -1006,3 +1006,21 @@ func only(t *testing.T, s store.RevocationStore, revoked cid.Cid) store.Revocati
 	require.Len(t, records, 1)
 	return records[0].RevocationRecord
 }
+
+// The migration that indexes revocations by delegation and seq, built
+// concurrently, leaves that index valid and the narrower one it replaces
+// gone.
+func TestPostgresMigrationsIndexRevocationsByDelegation(t *testing.T) {
+	_, pool := newTestStore(t)
+	var valid bool
+	err := pool.QueryRow(context.Background(),
+		`SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		 WHERE c.relname = 'revocation_revoked_delegation_seq_idx'`).Scan(&valid)
+	require.NoError(t, err)
+	require.True(t, valid)
+	var replaced int
+	err = pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM pg_class WHERE relname = 'revocation_revoked_delegation_idx'`).Scan(&replaced)
+	require.NoError(t, err)
+	require.Zero(t, replaced)
+}

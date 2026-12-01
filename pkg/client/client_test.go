@@ -181,14 +181,16 @@ func TestRevocationsAndStream(t *testing.T) {
 	require.NoError(t, err)
 	again, err := invocation.Invoke(issuer, did.Undef, command, nil, invocation.WithNonce([]byte("again")))
 	require.NoError(t, err)
+	revoked, err := delegation.Delegate(issuer, issuer.DID(), issuer.DID(), command)
+	require.NoError(t, err)
 	recordedAt := time.Now().UTC().Truncate(time.Second)
 	// The lookup answers in two pages, the first linking to the second.
 	pages := make([]bytes.Buffer, 2)
 	for i, cause := range []*invocation.Invocation{revocation, again} {
-		value := api.Revocation{Revoke: revocation.Link(), Cause: cause, RecordedAt: api.Time(recordedAt)}
+		value := api.Revocation{Revoke: revoked.Link(), Cause: cause, Path: []*delegation.Delegation{revoked}, RecordedAt: api.Time(recordedAt)}
 		require.NoError(t, api.WriteRevocationsCBOR(&pages[i], []api.Revocation{value}))
 	}
-	lookupPath := "/revocations/" + revocation.Link().String()
+	lookupPath := "/revocations/" + revoked.Link().String()
 	streamValue := api.FirehoseRevocation{
 		Revoke:     revocation.Link(),
 		Path:       []cid.Cid{revocation.Link()},
@@ -226,9 +228,9 @@ func TestRevocationsAndStream(t *testing.T) {
 	require.NoError(t, err)
 
 	var causes []cid.Cid
-	for record, err := range client.Revocations(context.Background(), revocation.Link()) {
+	for record, err := range client.Revocations(context.Background(), revoked.Link()) {
 		require.NoError(t, err)
-		require.Equal(t, revocation.Link(), record.Revoke)
+		require.Equal(t, revoked.Link(), record.Revoke)
 		require.True(t, record.RecordedAt.Time().Equal(recordedAt))
 		causes = append(causes, record.Cause.Link())
 	}
@@ -751,4 +753,24 @@ func TestNextLink(t *testing.T) {
 			require.Equal(t, test.want, got)
 		})
 	}
+}
+
+// A page holding a record without a required field is refused as malformed,
+// rather than yielding a record that panics whoever reads the field.
+func TestRevocationsRefusesAnIncompleteRecord(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		// A DAG-CBOR array holding one empty map.
+		_, _ = writer.Write([]byte{0x81, 0xa0})
+	}))
+	defer server.Close()
+	serviceURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	client, err := New(did.Undef, *serviceURL)
+	require.NoError(t, err)
+	revoked := cid.MustParse("bafyreiehytyi4q3t2amvf2abdlt5xnnqtaqkknf6yxhre4klpjnejlnsc4")
+	for _, err := range client.Revocations(context.Background(), revoked) {
+		require.ErrorContains(t, err, "no revoked delegation")
+		return
+	}
+	require.Fail(t, "Revocations yielded nothing")
 }
