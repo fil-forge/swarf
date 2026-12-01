@@ -56,7 +56,8 @@ func listRevocationsHandler(revocations store.RevocationStore) echo.HandlerFunc 
 		}
 		header := c.Response().Header()
 		header.Set(echo.HeaderVary, echo.HeaderAccept)
-		mediaType, ok := negotiateMediaType(c.Request().Header.Get(echo.HeaderAccept))
+		// Repeated Accept field lines are one comma-separated list.
+		mediaType, ok := negotiateMediaType(strings.Join(c.Request().Header.Values(echo.HeaderAccept), ","))
 		if !ok {
 			return echo.NewHTTPError(http.StatusNotAcceptable,
 				fmt.Sprintf("revocations are served as %s or %s", mediaTypeDagJSON, mediaTypeDagCBOR))

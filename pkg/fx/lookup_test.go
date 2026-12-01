@@ -116,6 +116,19 @@ func TestListRevocationsServesDAGCBORWhenAsked(t *testing.T) {
 	requireRevocations(t, f, f.causes, revocations)
 }
 
+// Several Accept field lines count as one list, whichever comes first.
+func TestListRevocationsReadsEveryAcceptLine(t *testing.T) {
+	f := newLookupFixture(t, 1)
+	for _, lines := range [][]string{
+		{"text/html", mediaTypeDagCBOR},
+		{mediaTypeDagJSON + ";q=0.5", mediaTypeDagCBOR},
+	} {
+		response := f.get(t, f.path(), http.Header{"Accept": lines})
+		require.Equal(t, http.StatusOK, response.Code, "Accept: %q", lines)
+		require.Equal(t, mediaTypeDagCBOR, response.Header().Get(echo.HeaderContentType), "Accept: %q", lines)
+	}
+}
+
 func TestListRevocationsRefusesAnUnservableAccept(t *testing.T) {
 	f := newLookupFixture(t, 1)
 	response := f.get(t, f.path(), http.Header{"Accept": {"text/html"}})
