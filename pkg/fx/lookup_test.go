@@ -202,6 +202,10 @@ func TestListRevocationsRevalidates(t *testing.T) {
 	require.Equal(t, http.StatusNotModified, unchanged.Code)
 	require.Empty(t, unchanged.Body.Bytes())
 
+	// Repeated If-None-Match field lines are one list.
+	laterLine := f.get(t, f.path(), http.Header{"If-None-Match": {`"other"`, etag}})
+	require.Equal(t, http.StatusNotModified, laterLine.Code)
+
 	cbor := f.get(t, f.path(), http.Header{"Accept": {mediaTypeDagCBOR}, "If-None-Match": {etag}})
 	require.Equal(t, http.StatusOK, cbor.Code, "the tag of one encoding does not match the other")
 }
@@ -244,15 +248,18 @@ func TestNegotiateMediaType(t *testing.T) {
 		mediaTypeDagCBOR:                 mediaTypeDagCBOR,
 		"*/*, " + mediaTypeDagCBOR:       mediaTypeDagCBOR,
 		mediaTypeDagCBOR + ";q=0.5, */*": mediaTypeDagJSON,
-		mediaTypeDagJSON + ";q=0.1, " + mediaTypeDagCBOR + ";q=0.2":  mediaTypeDagCBOR,
-		"text/html, " + mediaTypeDagJSON:                             mediaTypeDagJSON,
-		"text/html":                                                  "",
-		mediaTypeDagCBOR + ";q=0":                                    "",
-		mediaTypeDagJSON + ";q=0, */*":                               mediaTypeDagCBOR,
-		mediaTypeDagJSON + ";q=0, application/*;q=0.5":               mediaTypeDagCBOR,
-		mediaTypeDagCBOR + ";q=0, */*":                               mediaTypeDagJSON,
-		mediaTypeDagJSON + ";q=0, " + mediaTypeDagCBOR + ";q=0, */*": "",
-		"application/*;q=0.2, */*;q=0.9":                             mediaTypeDagJSON,
+		mediaTypeDagJSON + ";q=0.1, " + mediaTypeDagCBOR + ";q=0.2":             mediaTypeDagCBOR,
+		"text/html, " + mediaTypeDagJSON:                                        mediaTypeDagJSON,
+		"text/html":                                                             "",
+		mediaTypeDagCBOR + ";q=0":                                               "",
+		mediaTypeDagCBOR + ";version=2":                                         "",
+		mediaTypeDagCBOR + ";version=2, */*;q=0.1":                              mediaTypeDagJSON,
+		mediaTypeDagCBOR + "; q=0.5; version=2, " + mediaTypeDagJSON + ";q=0.1": mediaTypeDagJSON,
+		mediaTypeDagJSON + ";q=0, */*":                                          mediaTypeDagCBOR,
+		mediaTypeDagJSON + ";q=0, application/*;q=0.5":                          mediaTypeDagCBOR,
+		mediaTypeDagCBOR + ";q=0, */*":                                          mediaTypeDagJSON,
+		mediaTypeDagJSON + ";q=0, " + mediaTypeDagCBOR + ";q=0, */*":            "",
+		"application/*;q=0.2, */*;q=0.9":                                        mediaTypeDagJSON,
 	} {
 		got, ok := negotiateMediaType(accept)
 		require.Equal(t, want != "", ok, "Accept: %q", accept)

@@ -80,7 +80,7 @@ func listRevocationsHandler(revocations store.RevocationStore) echo.HandlerFunc 
 		etag := listETag(records, after, more, mediaType)
 		header.Set(echo.HeaderCacheControl, "no-cache")
 		header.Set("ETag", etag)
-		if etagMatches(c.Request().Header.Get("If-None-Match"), etag) {
+		if etagMatches(strings.Join(c.Request().Header.Values("If-None-Match"), ","), etag) {
 			return c.NoContent(http.StatusNotModified)
 		}
 
@@ -124,14 +124,21 @@ func negotiateMediaType(accept string) (string, bool) {
 		params := strings.Split(part, ";")
 		mediaRange := strings.ToLower(strings.TrimSpace(params[0]))
 		q := 1.0
+		// Any parameter but the weight q is part of the range, and neither
+		// type is served with parameters, so such a range matches neither.
+		parameterized := false
 		for _, param := range params[1:] {
-			name, value, ok := strings.Cut(param, "=")
-			if !ok || !strings.EqualFold(strings.TrimSpace(name), "q") {
+			name, value, _ := strings.Cut(param, "=")
+			if !strings.EqualFold(strings.TrimSpace(name), "q") {
+				parameterized = true
 				continue
 			}
 			if parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
 				q = parsed
 			}
+		}
+		if parameterized {
+			continue
 		}
 		for i, mediaType := range mediaTypes {
 			var level int
